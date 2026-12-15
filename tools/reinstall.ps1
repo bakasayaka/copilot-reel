@@ -8,7 +8,10 @@ param(
 # backs up and restores the configuration; start the reel in the background when it is not running;
 # and end with tools\test.ps1 -Tier installed. Every step writes its own log under
 # artifacts\qa\reinstall-<stamp>\, the run ends with one summary.json that names the check's own
-# summary.json, and the exit status is 1 when a step failed.
+# summary.json, and the exit status is 1 when a step failed. The run leaves artifacts\ as it found it:
+# package.ps1 writes artifacts\CopilotReel_<version>_x64.msix, which at an unchanged version is the
+# released package, so a file already there is set aside first and put back at the end, and the new
+# package is moved into the run's folder.
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -ne 'Desktop') {
     throw 'Run this script with Windows PowerShell: powershell -NoProfile -ExecutionPolicy Bypass -File tools\reinstall.ps1'
@@ -61,10 +64,38 @@ function Test-Running([string]$Path) {
     [bool]$Path -and @(Get-Process -Name 'CopilotReel' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Path }).Count -gt 0
 }
 
+# Moves the package this run built from artifacts\ into the run's folder and puts back the file that
+# was set aside before packaging; returns whether that worked.
+function Restore-Artifacts {
+    if (-not $package) { return $true }
+    $target = Join-Path $root $package
+    try {
+        if (Test-Path -LiteralPath $target) {
+            $moved = Join-Path $evidence (Split-Path -Leaf $package)
+            Move-Item -LiteralPath $target -Destination $moved -Force
+            $script:package = $moved
+        } else {
+            $script:package = $null
+        }
+        if ($kept) {
+            Move-Item -LiteralPath $kept -Destination $target
+            $script:kept = $null
+            Write-Host "[package] put back $target"
+        }
+        return $true
+    } catch {
+        Write-Host "[package] FAILED to restore artifacts: $($_.Exception.Message)"
+        if ($kept) { Write-Host "  the file set aside is $kept; move it back to $target" }
+        return $false
+    }
+}
+
 # Writes summary.json and ends the run: exit status 0 when every step passed, 1 otherwise.
 function Complete-Reinstall([bool]$Passed) {
+    if (-not (Restore-Artifacts)) { $Passed = $false }
     $summary = [ordered]@{ passed = $Passed; started = $stamp; commit = $commit; dirty = $dirty; pushed = $pushed
-        executableSha256 = $built; installedBefore = $before; reinstalled = $reinstall; package = $package; check = $check; steps = $steps }
+        executableSha256 = $built; installedBefore = $before; reinstalled = $reinstall; package = $package
+        setAside = $setAside; check = $check; steps = $steps }
     $summaryPath = Join-Path $evidence 'summary.json'
     $summary | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $summaryPath -Encoding UTF8
     Write-Host ("reinstall {0}: {1}" -f $(if ($Passed) { 'passed' } else { 'FAILED' }), $summaryPath)
@@ -77,7 +108,7 @@ $dirty = [bool](& git -C $root status --porcelain)
 $pushed = [bool](& git -C $root branch -r --contains HEAD)
 if ($dirty) { Write-Warning 'The working tree has uncommitted changes, so the installed reel will match no pushed commit.' }
 elseif (-not $pushed) { Write-Warning 'No remote branch known to this clone contains HEAD; AGENTS.md reinstalls from the pushed commit.' }
-$built = $null; $before = $null; $reinstall = $false; $package = $null; $check = $null
+$built = $null; $before = $null; $reinstall = $false; $package = $null; $kept = $null; $setAside = $null; $check = $null
 
 if (-not (Invoke-Step 'build' "$powershell tools\build.ps1 -Configuration Release -Architecture x64")) { Complete-Reinstall $false }
 $built = Get-Sha256 (Join-Path $root 'build\Release\CopilotReel.exe')
@@ -87,6 +118,14 @@ $reinstall = $Force -or $before -ne $built
 if ($reinstall) {
     $manifest = [xml](Get-Content -LiteralPath (Join-Path $root 'packaging\AppxManifest.xml') -Raw -Encoding UTF8)
     $package = "artifacts\CopilotReel_$($manifest.Package.Identity.Version)_x64.msix"
+    # At an unchanged version this path holds the released package; keep it out of package.ps1's way.
+    $target = Join-Path $root $package
+    if (Test-Path -LiteralPath $target) {
+        $setAside = $target
+        $kept = Join-Path $evidence ('set-aside-' + (Split-Path -Leaf $package))
+        Move-Item -LiteralPath $target -Destination $kept
+        Write-Host "[package] set aside $target in $kept; it is put back at the end"
+    }
     if (-not (Invoke-Step 'package' "$powershell tools\package.ps1")) { Complete-Reinstall $false }
     # Without a timestamp the package stops installing once the certificate expires.
     if (-not (Invoke-Step 'sign' "$signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f $certificate $package")) { Complete-Reinstall $false }
