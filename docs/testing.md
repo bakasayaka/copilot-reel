@@ -45,6 +45,6 @@ Unit tests, flows and pictures pass. Against the released 0.3.17, in test instan
 
 The change of the signing certificate was rehearsed with real programs: the released 0.3.17 skips a release tagged `r0.3.19` and takes the one signed with the old certificate; 0.3.18 offers it, finds the certificate missing and downloads nothing; Windows' code-signing policy accepts the new certificate, once imported, until 2036-12-22. Open: an update by Windows from 0.3.18 to a package signed with the new certificate. That has to be tried before 2027-01-17 18:04 UTC, while a repaired 0.3.18 can still be signed.
 
-The checks by hand are open.
+By hand so far, with the real key on 2026-12-22: a hold, and a hold that starts the reel. In the second one the Shell reported a release 74 ms after the reel opened, with the key still down; it was ignored, and the hold lasted until the key was let go four seconds later. The other checks by hand are open.
 
 The records of earlier versions, `validation.md` and `testing-plan.md`, are in the git history up to `e8c3112`.
