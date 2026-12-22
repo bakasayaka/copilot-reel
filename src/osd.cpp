@@ -1,11 +1,13 @@
 #include "osd.h"
 #include "appearance.h"
 #include "artwork.h"
+#include "behavior.h"
 #include "display_names.h"
 #include "editor_layout.h"
 #include "iconography.h"
 #include "localization.h"
 #include "list_viewport.h"
+#include "local_launch.h"
 #include "settings.h"
 #include "typography.h"
 #include "vi_tokens.h"
@@ -402,7 +404,8 @@ HRESULT PaintSheet(State& state, ID2D1RenderTarget* target) {
         }
         if (state.listed) {
             const float left = static_cast<float>(kMargin+kSideButton+2*kGap);
-            DrawText(state,target,std::to_wstring(state.visible.size())+Tr(L" apps",L" 个应用",L" 個のアプリ"),
+            DrawText(state,target,std::to_wstring(state.visible.size())+
+                (state.visible.size()==1?Tr(L" app",L" 个应用",L" 個のアプリ"):Tr(L" apps",L" 个应用",L" 個のアプリ")),
                 D2D1::RectF(left,kFooterY,width-kMargin-kSideButton-2*kGap,kFooterY+kControl),state.appearance.secondary,vi::kEditorCaptionSize);
         }
     }
@@ -413,7 +416,8 @@ void Paint(State& state) {
     BeginPaint(state.window, &paint);
     RECT client{}; GetClientRect(state.window, &client);
     if (!state.target && state.factory) {
-        state.factory->CreateHwndRenderTarget(D2D1::RenderTargetProperties(),
+        // The software device here too: the default one loads the display driver into the resident reel.
+        state.factory->CreateHwndRenderTarget(D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE),
             D2D1::HwndRenderTargetProperties(state.window, D2D1::SizeU(client.right, client.bottom)), &state.target);
         if (state.target) state.target->SetDpi(static_cast<float>(state.dpi), static_cast<float>(state.dpi));
     }
@@ -426,7 +430,7 @@ void Paint(State& state) {
 
 bool BindControlTarget(State& state, HDC dc, RECT rectangle) {
     if (!state.controlTarget && state.factory) {
-        auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        auto properties = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE));
         state.factory->CreateDCRenderTarget(&properties, &state.controlTarget);
     }
@@ -889,7 +893,23 @@ bool SaveDraft(State& state) {
     auto app=state.draft;
     if(app.kind==TargetKind::Aumid)app.workingDirectory.clear();
     if(state.adding)candidate.push_back(app); else candidate.at(static_cast<size_t>(state.selected))=app;
+    // The preference is kept by the launch fields, so it follows the app through an edit of them.
+    const auto index=static_cast<size_t>(state.selected);
+    const bool moved=!state.adding && PreferredTargetIndex(state.apps)==state.selected &&
+        StableTargetKey(state.apps.at(index))!=StableTargetKey(app);
     if(!Persist(state,candidate))return false;
+    if(moved) {
+        // An app that a short tap cannot open any more, a website or a shortcut to one, hands the
+        // preference to the first app that one can.
+        const auto opens=[](const AppTarget& item) {
+            return IsLocalApplication(item) && (!LaunchIdentity(item.target).ends_with(L".lnk") || IsVerifiedLocalApplication(item));
+        };
+        const auto heir=opens(app)?candidate.begin()+static_cast<std::ptrdiff_t>(index):std::find_if(candidate.begin(),candidate.end(),opens);
+        if(heir!=candidate.end() && !SavePreferredTarget(*heir))
+            MessageBoxW(state.window,(std::wstring(Tr(L"The app was saved, but not that it is the preferred one.\n\n",
+                L"应用已保存，但没能记住它是首选应用。\n\n",L"アプリは保存しましたが、既定の設定は保存できませんでした。\n\n"))+SettingNotSaved()).c_str(),
+                kAppName,MB_OK|MB_ICONWARNING);
+    }
     if(state.adding)state.selected=static_cast<int>(state.apps.size())-1;
     state.dirty=false;
     return true;
@@ -1037,7 +1057,8 @@ void BrowseTarget(State& state) {
         L"应用和快捷方式\0*.exe;*.lnk;*.url\0所有文件\0*.*\0\0",
         L"アプリとショートカット\0*.exe;*.lnk;*.url\0すべてのファイル\0*.*\0\0");
     dialog.lpstrFile=path; dialog.nMaxFile=static_cast<DWORD>(std::size(path));
-    dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_EXPLORER;
+    // A shortcut stays the shortcut: its target alone would lose its arguments, folder and icon.
+    dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_NODEREFERENCELINKS|OFN_EXPLORER;
     if(GetOpenFileNameW(&dialog)) {
         SetWindowTextW(state.Control(Target),path);
         if(state.draft.name.empty()) {
@@ -1296,6 +1317,14 @@ HWND CreateHiddenEditor(const AppTarget& draft,std::vector<InstalledApp> install
     state->hidden=true;state->adding=true;state->draft=draft;
     state->icons.assign(installed.size(),{});
     state->installed=std::move(installed);state->listed=true;
+    return CreateWindowExW(WS_EX_CONTROLPARENT,kOsdClass,L"Copilot Reel",kStyle,0,0,
+        kWidth,kHeight,nullptr,nullptr,GetModuleHandleW(nullptr),&state);
+}
+HWND CreateHiddenAppEditor(std::vector<AppTarget> reel,int index) {
+    if(!RegisterClasses())return nullptr;
+    auto state=std::make_unique<State>();
+    state->hidden=true;state->selected=index;state->draft=reel.at(static_cast<size_t>(index));
+    state->apps=std::move(reel);
     return CreateWindowExW(WS_EX_CONTROLPARENT,kOsdClass,L"Copilot Reel",kStyle,0,0,
         kWidth,kHeight,nullptr,nullptr,GetModuleHandleW(nullptr),&state);
 }

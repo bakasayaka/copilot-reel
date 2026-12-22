@@ -1,6 +1,7 @@
 #include "local_launch.h"
 
 #include <shobjidl.h>
+#include <userenv.h>
 #include <winrt/base.h>
 #include <array>
 #include <filesystem>
@@ -35,7 +36,8 @@ bool VerifyShortcut(std::wstring path,unsigned remaining,std::set<std::wstring>&
     if(resolved.is_relative())resolved=std::filesystem::path(path).parent_path()/resolved;
     next.target=resolved.lexically_normal().wstring();
     if(HasShortcutExtension(next.target))return VerifyShortcut(next.target,remaining-1,visited,destination);
-    if(!LaunchIdentity(next.target).ends_with(L".exe") || !IsFile(next.target))return false;
+    // As for an .exe itself, a program on a share counts as present and is not touched here.
+    if(!LaunchIdentity(next.target).ends_with(L".exe") || (!IsNetworkPath(next.target) && !IsFile(next.target)))return false;
     destination=FullPath(next.target);
     return !destination.empty();
 }
@@ -141,5 +143,31 @@ std::vector<std::wstring> InheritSessionEnvironment() {
     }
     RegCloseKey(key);
     return set;
+}
+
+std::vector<std::wstring> RefreshEnvironment() {
+    std::vector<std::wstring> changed;
+    HANDLE token=nullptr;
+    void* block=nullptr;
+    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY|TOKEN_DUPLICATE,&token))return changed;
+    const BOOL created=CreateEnvironmentBlock(&block,token,FALSE);
+    CloseHandle(token);
+    if(!created)return changed;
+    for(auto entry=static_cast<const wchar_t*>(block);*entry;entry+=wcslen(entry)+1) {
+        const std::wstring_view text(entry);
+        const auto equal=text.find(L'=',1);
+        if(equal==text.npos || text.front()==L'=')continue;
+        const std::wstring name(text.substr(0,equal)),value(text.substr(equal+1));
+        // The reel's own overrides are read again and again; a running reel keeps those it started with.
+        if(LaunchIdentity(name).starts_with(L"copilot_reel_"))continue;
+        std::wstring current(value.size()+2,L'\0');
+        SetLastError(ERROR_SUCCESS);
+        const DWORD length=GetEnvironmentVariableW(name.c_str(),current.data(),static_cast<DWORD>(current.size()));
+        const bool present=length!=0 || GetLastError()!=ERROR_ENVVAR_NOT_FOUND;
+        if(present && length==value.size() && current.compare(0,length,value)==0)continue;
+        if(SetEnvironmentVariableW(name.c_str(),value.c_str()))changed.push_back(name);
+    }
+    DestroyEnvironmentBlock(block);
+    return changed;
 }
 }

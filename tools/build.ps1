@@ -50,17 +50,6 @@ function Assert-PeMachine([string]$Path) {
     }
 }
 
-function Invoke-CompiledTest([string]$Name) {
-    $exe = Join-Path $buildRoot $Name
-    Assert-PeMachine $exe
-    if (-not $executeTests) {
-        Write-Output "Compiled $Architecture test (not executed on this host): $exe"
-        return
-    }
-    & ".\$Name"
-    if ($LASTEXITCODE -ne 0) { throw "$Name failed." }
-}
-
 try {
     $env:INCLUDE = (@((Join-Path $compilerRoot 'include')) + @('ucrt','shared','um','winrt','cppwinrt') | ForEach-Object {
         if ([System.IO.Path]::IsPathRooted($_)) { $_ } else { Join-Path $sdkRoot "Include\$sdkVersion\$_" }
@@ -77,61 +66,28 @@ try {
     $reproducible = @()
     if($Configuration -eq 'Debug') { $flags+=@('/Od','/Zi') } else { $flags+=@('/O2','/DNDEBUG','/Brepro'); $reproducible += '/Brepro' }
     $sources=@('main.cpp','appearance.cpp','renderer.cpp','settings.cpp','localization.cpp','iconography.cpp','osd.cpp','behavior.cpp','presets.cpp','official_icons.cpp','local_launch.cpp','installed_apps.cpp','list_viewport.cpp','updates.cpp','artwork.cpp','acrylic.cpp','test_input.cpp','tray_menu.cpp','typography.cpp','editor_layout.cpp') | ForEach-Object {Join-Path $projectRoot "src\$_"}
-    $libraries=@('d3d11.lib','d2d1.lib','dwrite.lib','dxgi.lib','dxguid.lib','dwmapi.lib','windowsapp.lib','CoreMessaging.lib','user32.lib','gdi32.lib','shell32.lib','ole32.lib','oleaut32.lib','propsys.lib','shlwapi.lib','comdlg32.lib','comctl32.lib','advapi32.lib','wtsapi32.lib','windowscodecs.lib','uuid.lib','imm32.lib','uxtheme.lib','shcore.lib','wintrust.lib','crypt32.lib','bcrypt.lib','version.lib')
+    $libraries=@('d3d11.lib','d2d1.lib','dwrite.lib','dxgi.lib','dxguid.lib','dwmapi.lib','windowsapp.lib','CoreMessaging.lib','user32.lib','gdi32.lib','shell32.lib','ole32.lib','oleaut32.lib','propsys.lib','shlwapi.lib','comdlg32.lib','comctl32.lib','advapi32.lib','wtsapi32.lib','windowscodecs.lib','uuid.lib','imm32.lib','uxtheme.lib','shcore.lib','wintrust.lib','crypt32.lib','bcrypt.lib','version.lib','userenv.lib')
     Push-Location $buildRoot
     try {
         $buildAssets=Join-Path $buildRoot 'assets'
         New-Item -ItemType Directory -Path $buildAssets -Force | Out-Null
         Copy-Item -LiteralPath (Join-Path $projectRoot 'assets\brands') -Destination $buildAssets -Recurse -Force
         Copy-Item -LiteralPath (Join-Path $projectRoot 'assets\fonts') -Destination $buildAssets -Recurse -Force
-        & $compiler @flags @sources app.res /Fe:CopilotReel.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:NO @reproducible @machineLink @libraries
+        # Every source is compiled once: the tests link the application's own objects, all but its wWinMain.
+        & $compiler @flags /MP @sources app.res /Fe:CopilotReel.exe /link /SUBSYSTEM:WINDOWS /MANIFEST:NO @reproducible @machineLink @libraries
         if($LASTEXITCODE -ne 0) {throw 'Application compilation failed.'}
         Assert-PeMachine (Join-Path $buildRoot 'CopilotReel.exe')
-        & $compiler @flags "$projectRoot\tests\core_tests.cpp" "$projectRoot\src\localization.cpp" "$projectRoot\src\settings.cpp" /Fe:core_tests.exe /link @machineLink user32.lib gdi32.lib comdlg32.lib shell32.lib ole32.lib uuid.lib
-        if($LASTEXITCODE -ne 0) {throw 'Core tests compilation failed.'}
-        Invoke-CompiledTest 'core_tests.exe'
-        & $compiler @flags "$projectRoot\tests\settings_tests.cpp" "$projectRoot\src\localization.cpp" /Fe:settings_tests.exe /link @machineLink user32.lib gdi32.lib comdlg32.lib shell32.lib ole32.lib uuid.lib
-        if($LASTEXITCODE -ne 0) {throw 'Settings tests compilation failed.'}
-        Invoke-CompiledTest 'settings_tests.exe'
-        & $compiler @flags "$projectRoot\tests\behavior_tests.cpp" "$projectRoot\src\behavior.cpp" "$projectRoot\src\settings.cpp" "$projectRoot\src\localization.cpp" /Fe:behavior_tests.exe /link @machineLink user32.lib gdi32.lib comdlg32.lib shell32.lib ole32.lib uuid.lib
-        if($LASTEXITCODE -ne 0) {throw 'Behavior tests compilation failed.'}
-        Invoke-CompiledTest 'behavior_tests.exe'
-        & $compiler @flags "$projectRoot\tests\iconography_tests.cpp" "$projectRoot\src\iconography.cpp" "$projectRoot\src\official_icons.cpp" "$projectRoot\src\artwork.cpp" /Fe:iconography_tests.exe /link @machineLink d3d11.lib dxgi.lib d2d1.lib dwrite.lib windowsapp.lib user32.lib gdi32.lib shell32.lib ole32.lib oleaut32.lib shlwapi.lib windowscodecs.lib uuid.lib
-        if($LASTEXITCODE -ne 0) {throw 'Iconography tests compilation failed.'}
-        Invoke-CompiledTest 'iconography_tests.exe'
-        & $compiler @flags "$projectRoot\tests\local_launch_tests.cpp" "$projectRoot\src\local_launch.cpp" /Fe:local_launch_tests.exe /link @machineLink user32.lib shell32.lib ole32.lib windowsapp.lib uuid.lib
-        if($LASTEXITCODE -ne 0) {throw 'Local launch tests compilation failed.'}
-        Invoke-CompiledTest 'local_launch_tests.exe'
-        & $compiler @flags "$projectRoot\tests\installed_apps_tests.cpp" "$projectRoot\src\installed_apps.cpp" "$projectRoot\src\local_launch.cpp" /Fe:installed_apps_tests.exe /link @machineLink user32.lib gdi32.lib shell32.lib ole32.lib propsys.lib windowsapp.lib uuid.lib
-        if($LASTEXITCODE -ne 0) {throw 'Installed apps tests compilation failed.'}
-        Invoke-CompiledTest 'installed_apps_tests.exe'
-        & $compiler @flags "$projectRoot\tests\list_viewport_tests.cpp" "$projectRoot\src\list_viewport.cpp" /Fe:list_viewport_tests.exe /link @machineLink user32.lib
-        if($LASTEXITCODE -ne 0) {throw 'List viewport tests compilation failed.'}
-        Invoke-CompiledTest 'list_viewport_tests.exe'
-        & $compiler @flags "$projectRoot\tests\updates_tests.cpp" "$projectRoot\src\updates.cpp" "$projectRoot\src\settings.cpp" "$projectRoot\src\localization.cpp" "$projectRoot\src\test_input.cpp" /Fe:updates_tests.exe /link @machineLink user32.lib gdi32.lib comdlg32.lib shell32.lib ole32.lib uuid.lib shlwapi.lib windowsapp.lib wintrust.lib crypt32.lib bcrypt.lib version.lib
-        if($LASTEXITCODE -ne 0) {throw 'Update tests compilation failed.'}
-        Invoke-CompiledTest 'updates_tests.exe'
-        & $compiler @flags "$projectRoot\tests\display_names_tests.cpp" "$projectRoot\src\iconography.cpp" "$projectRoot\src\behavior.cpp" "$projectRoot\src\localization.cpp" "$projectRoot\src\settings.cpp" /Fe:display_names_tests.exe /link @machineLink d2d1.lib windowsapp.lib user32.lib gdi32.lib comdlg32.lib shell32.lib ole32.lib uuid.lib
-        if($LASTEXITCODE -ne 0) {throw 'Display name tests compilation failed.'}
-        Invoke-CompiledTest 'display_names_tests.exe'
-        & $compiler @flags "$projectRoot\tests\test_input_tests.cpp" "$projectRoot\src\test_input.cpp" /Fe:test_input_tests.exe /link @machineLink user32.lib
-        if($LASTEXITCODE -ne 0) {throw 'Test input seam tests compilation failed.'}
-        Invoke-CompiledTest 'test_input_tests.exe'
-        & $compiler @flags "$projectRoot\tests\typography_tests.cpp" "$projectRoot\src\typography.cpp" "$projectRoot\src\localization.cpp" "$projectRoot\src\settings.cpp" /Fe:typography_tests.exe /link @machineLink dwrite.lib windowsapp.lib user32.lib gdi32.lib comdlg32.lib shell32.lib ole32.lib uuid.lib
-        if($LASTEXITCODE -ne 0) {throw 'Typography tests compilation failed.'}
-        Invoke-CompiledTest 'typography_tests.exe'
-        # The package resources give the color icon its ICO and the common-controls 6 manifest.
-        & $compiler @flags "$projectRoot\tests\tray_icon_tests.cpp" "$projectRoot\src\tray_menu.cpp" app.res /Fe:tray_icon_tests.exe /link /MANIFEST:NO @machineLink d2d1.lib shcore.lib comctl32.lib uxtheme.lib user32.lib gdi32.lib advapi32.lib
-        if($LASTEXITCODE -ne 0) {throw 'Tray icon tests compilation failed.'}
-        Invoke-CompiledTest 'tray_icon_tests.exe'
-        # The app editor in hidden windows: it needs the package's icon and common-controls 6 manifest too.
-        $editorSources=@('osd.cpp','editor_layout.cpp','appearance.cpp','artwork.cpp','official_icons.cpp','iconography.cpp','localization.cpp','installed_apps.cpp','local_launch.cpp','list_viewport.cpp','settings.cpp','typography.cpp') | ForEach-Object {Join-Path $projectRoot "src\$_"}
-        & $compiler @flags "$projectRoot\tests\editor_tests.cpp" @editorSources app.res /Fe:editor_tests.exe /link /MANIFEST:NO @machineLink @libraries
-        if($LASTEXITCODE -ne 0) {throw 'Editor tests compilation failed.'}
-        Invoke-CompiledTest 'editor_tests.exe'
+        $objects = @($sources | Split-Path -Leaf | Where-Object { $_ -ne 'main.cpp' } | ForEach-Object { $_ -replace '\.cpp$', '.obj' })
+        $tests = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'tests') -Filter '*_tests.cpp' | ForEach-Object { $_.FullName })
+        & $compiler @flags /MP @tests @objects app.res /Fe:unit_tests.exe /link /MANIFEST:NO @machineLink @libraries
+        if($LASTEXITCODE -ne 0) {throw 'Unit tests compilation failed.'}
+        Assert-PeMachine (Join-Path $buildRoot 'unit_tests.exe')
         & $compiler @flags "$projectRoot\tests\launch_probe.cpp" /Fe:launch_probe.exe /link /SUBSYSTEM:WINDOWS @machineLink user32.lib
         if($LASTEXITCODE -ne 0) {throw 'Launch probe compilation failed.'}
-        Assert-PeMachine (Join-Path $buildRoot 'launch_probe.exe')
+        if ($executeTests) {
+            & .\unit_tests.exe
+            if ($LASTEXITCODE -ne 0) { throw 'Unit tests failed.' }
+        }
     } finally { Pop-Location }
     $machine = Get-PeMachine (Join-Path $buildRoot 'CopilotReel.exe')
     Write-Output ("Built {0} machine 0x{1:X4}: {2}\CopilotReel.exe" -f $Architecture, $machine, $buildRoot)

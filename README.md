@@ -51,7 +51,7 @@
 
 <h2 align="center">Feels like part of Windows</h2>
 
-<p align="center">Light or dark, your accent color, transparency and high contrast: the reel follows your Windows settings, starts quietly when you sign in and never takes your keyboard focus. Its notification-area icon can be a single-color mark that matches the taskbar: choose Tray icon under +, or right-click the icon and check Monochrome icon.</p>
+<p align="center">Light or dark, your accent color, transparency and high contrast: the reel follows your Windows settings, starts quietly when you sign in, and holding the key never takes your keyboard focus. Its notification-area icon can be a single-color mark that matches the taskbar: choose Tray icon under +, or right-click the icon and check Monochrome icon.</p>
 
 <br>
 
@@ -71,10 +71,10 @@
 4. **Give it the key.** In **Settings › Personalization › Text input**, under **Customize Copilot key on keyboard**, choose **Copilot Reel**.
 
 > [!TIP]
-> The certificate is needed only once per PC. Later versions install from **+ › About**.
+> Later versions install from **+ › About**. The certificate is needed only once; if a later version comes with a new one, About says **Get certificate**: download it from the latest release and repeat step 2 with it.
 
 > [!NOTE]
-> Windows in S mode installs only apps from the Microsoft Store, so it cannot install Copilot Reel.
+> Windows in S mode installs only apps from the Microsoft Store, so it cannot install Copilot Reel. Smart App Control (**Windows Security › App & browser control**) may block it too, because the certificate is the project's own.
 
 ## Questions
 
@@ -114,7 +114,7 @@ The package is signed with the project's own certificate instead of a paid one. 
 Uninstall Copilot Reel in <b>Settings › Apps › Installed apps</b>. Then remove the certificate from PowerShell opened with <b>Run as administrator</b>:
 
 ```powershell
-Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Thumbprint -eq '061ED5990CEBC4F2D7C252ABE3EFE7EB99D6239F' | Remove-Item
+Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -eq 'CN=CopilotReel Development' | Remove-Item
 ```
 </details>
 

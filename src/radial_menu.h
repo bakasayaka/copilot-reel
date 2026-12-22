@@ -11,18 +11,22 @@ namespace reel {
 enum class MenuPage { Main, Manage, Presets, Settings, Entry=5, About=6 };
 enum class MenuAction { Launch, Manage, Settings, Edit, Presets, Preset, Restore, Custom,
     Language, SetPreferred, Appearance, Entry, Remove, Previous, Next, Done, Size,
-    About, AboutInfo, GitHub, AutoCheck, AutoInstall, CheckUpdate, InstallUpdate, TrayIcon };
+    About, AboutInfo, GitHub, AutoCheck, AutoInstall, CheckUpdate, InstallUpdate, GetCertificate, TrayIcon };
 // Disabled entries keep their slot and name but can never be chosen.
 struct MenuEntry { AppTarget visual; MenuAction action; int index=-1; bool enabled=true; TileBadge badge=TileBadge::None; };
 inline constexpr wchar_t kAuthor[]=L"baka_sayaka";
 inline constexpr wchar_t kRepositoryUrl[]=L"https://github.com/bakasayaka/copilot-reel";
+// The newest release: its packages, their certificate and how to import it.
+inline constexpr wchar_t kLatestReleaseUrl[]=L"https://github.com/bakasayaka/copilot-reel/releases/latest";
 // What the About page shows: the running version, the two update switches and where an update
-// stands. `offered` is the version an update would install, or empty.
+// stands. `offered` is the version an update would install, or empty; `needsCertificate` is true
+// while this computer does not trust the certificate that version is signed with.
 struct AboutState {
     std::wstring version;
     bool autoCheck=true,autoInstall=false;
     UpdateStage stage=UpdateStage::Idle;
     std::wstring offered;
+    bool needsCertificate=false;
 };
 // An update waits to be installed: its tile and the hub's About tile carry the dot.
 inline bool UpdateWaiting(const AboutState& about) {
@@ -183,7 +187,7 @@ inline std::vector<MenuEntry> BuildMenu(MenuPage page,const std::vector<AppTarge
         // The reel's own mark comes first, named by the version, then GitHub's mark, named by the
         // author, two switches that show their state in the icon and the update tile, which checks or
         // installs the update it found. Every name fits the center's one line at every size step
-        // (tests/typography_tests.cpp), so the switches say Auto-check and Auto-install, a failure
+        // (tests/look_tests.cpp), so the switches say Auto-check and Auto-install, a failure
         // names only what failed (choosing it tries again, as Up to date checks again), and the
         // Japanese update tile says 更新, as it does while installing and after a failure.
         const bool updatable=about.stage!=UpdateStage::Unavailable;
@@ -195,6 +199,12 @@ inline std::vector<MenuEntry> BuildMenu(MenuPage page,const std::vector<AppTarge
         result.push_back({{Tr(L"Auto-install",L"自动安装更新",L"更新を自動適用"),TargetKind::Shell,state(L"reel:auto-install",about.autoInstall),L"",L""},
             MenuAction::AutoInstall,-1,updatable});
         const auto& version=about.offered;
+        // Windows would refuse the update, so the tile leads to the certificate first. It says Install
+        // as soon as the certificate has been imported.
+        if(about.needsCertificate && UpdateWaiting(about)) {
+            action(Tr(L"Get certificate",L"获取新证书",L"証明書を入手"),L"reel:install-update",MenuAction::GetCertificate,-1,true,TileBadge::Dot);
+            break;
+        }
         switch(about.stage) {
         case UpdateStage::Unavailable:
             action(Tr(L"Installed app only",L"安装版才能更新",L"要インストール"),L"reel:check-update",MenuAction::CheckUpdate,-1,false);break;

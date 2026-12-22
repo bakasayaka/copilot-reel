@@ -11,8 +11,8 @@ only through messages sent to that window:
 - TestPackets (WM_COPYDATA 'RTST') for the synthetic pointer, clicks, presses, releases and keys.
 
 It never moves the real pointer, never sends input to the system and never activates a
-window. user32 is bound through an explicit allowlist, shell32 only for reading where a tray
-icon is, and assert_no_input_injection() refuses any source that names an input-injection API.
+window. user32 is bound through an explicit allowlist, and assert_no_input_injection() refuses any
+source that names an input-injection API.
 """
 import ctypes
 from ctypes import wintypes as w
@@ -22,6 +22,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import threading
 import time
 import uuid
 
@@ -30,29 +31,21 @@ INSTALLED_TITLE = 'Copilot Reel'
 EDITOR_CLASS = 'CopilotReel.Osd'
 DIALOG_CLASS = '#32770'
 CANVAS_DIP = 400
-CENTER_DIP = 192
+CENTER_DIP = CANVAS_DIP // 2
 SECTOR_RADIUS_DIP = 112
-DEAD_ZONE_DIP = 44
-# Wherever the edge clamp leaves a hold, on the plate or off it, it selects by direction once the
-# pointer moves; there is no center entry (src/core.h PlaceWheel).
-PLATE_RADIUS_DIP = 168
-# A page selects nothing until the pointer leaves this square around where it opened (MovePointer).
-OPENING_SLOP_DIP = 4
-# Adjust chevrons of slot 0 (the hub language): 40x40 DIP boxes that exclude the square within
-# 25 DIP of slot 0's centre, so a click on the seat confirms the tile; click the chevron centres to adjust.
-SLOT0_DIP = (CENTER_DIP, CENTER_DIP - SECTOR_RADIUS_DIP)
-EARLIER_CHEVRON_DIP = (CENTER_DIP - 40, 80)
-LATER_CHEVRON_DIP = (CENTER_DIP + 40, 80)
-SEAT_GUARD_DIP = 25
+# The hub language's right-hand chevron, in canvas DIP.
+LATER_CHEVRON_DIP = (CENTER_DIP + 40, CENTER_DIP - SECTOR_RADIUS_DIP)
 
 IPC_MAGIC = 0x5245454c
 TEST_MAGIC = 0x52545354
 COPILOT_MESSAGE = 0x8001  # WM_APP + 1
+TRAY_MESSAGE = 0x8004  # WM_APP + 4 (src/app_types.h)
+NIN_SELECT = 0x0400
 WM_CLOSE = 0x0010
+WM_ACTIVATEAPP = 0x001C
 WM_COPYDATA = 0x004A
-WM_SYSCOMMAND = 0x0112
-SC_MINIMIZE = 0xF020
-SW_SHOWMINNOACTIVE = 7
+WM_POWERBROADCAST = 0x0218
+PBT_APMPOWERSTATUSCHANGE = 0x000A
 SMTO_ABORTIFHUNG = 0x0002
 CREATE_NO_WINDOW = 0x08000000
 MONITOR_DEFAULTTONEAREST = 2
@@ -61,32 +54,20 @@ MONITOR_DEFAULTTOPRIMARY = 1
 # src/core.h Command
 BACKGROUND, SETTINGS, PREVIEW, HOLD_START, HOLD_STOP, CANCEL, QUIT, TAP, DIAGNOSTICS = range(9)
 # src/test_input.h TestAction
-POINTER, CLICK, RIGHT_CLICK, KEY, PRESS, RELEASE, ACTION_COUNT = range(7)
+POINTER, CLICK, RIGHT_CLICK, KEY, PRESS, RELEASE = range(6)
 # Copilot fast-path wParam
 FAST_TAP, FAST_HOLD_START, FAST_HOLD_STOP = range(3)
 # src/radial_menu.h MenuPage (4 was the Preferred agent page)
 PAGE_MAIN, PAGE_MANAGE, PAGE_PRESETS, PAGE_SETTINGS, PAGE_ENTRY, PAGE_ABOUT = 0, 1, 2, 3, 5, 6
 
-VK_TAB, VK_RETURN, VK_ESCAPE, VK_SPACE = 0x09, 0x0D, 0x1B, 0x20
+VK_ESCAPE = 0x1B
+VK_NONE = 0  # routes nowhere: a Key packet with it is a pure ordering barrier
 # The session's own variables (HKCU\Volatile Environment\<session id>): Explorer passes them on,
 # app activation does not.
 SESSION_VARIABLES = ('SESSIONNAME', 'CLIENTNAME')
-VK_LEFT, VK_RIGHT, VK_DELETE = 0x25, 0x27, 0x2E
-VK_A, VK_D = ord('A'), ord('D')
-VK_NONE = 0  # routes nowhere: a Key packet with it is a pure ordering barrier
 
 RUN_ID = re.compile(r'[A-Za-z0-9-]{8,40}')
 DONE = re.compile(r'Test input (\d+) done; page=(-?\d+); selected=(-?\d+); active=([01]); drag=(-?\d+); target=([\w:]+)')
-OPENING = re.compile(r'(Hold started|Preview opened); pointer=(-?\d+),(-?\d+); '
-                     r'window=(-?\d+),(-?\d+),(-?\d+),(-?\d+)')
-# The whole 'Hold started' line; a hold that cut short a running exit ends with '; interrupted=exit'.
-HOLD_LINE = re.compile(r'Hold started;[^\r\n]*')
-INTERRUPTED_EXIT = '; interrupted=exit'
-# Every completed agent discovery, at startup and whenever the hub or 'Your apps' opens.
-DISCOVERY = re.compile(r'Agent discovery(?: updated)?: (\d+) catalog entries')
-BARE_START = re.compile(r'^[\d-]+ [\d:.]+ (Started without arguments; activation=none;[^\r\n]*command=preview)\r?$',
-                        re.MULTILINE)
-RAW_INPUT_SKIPPED = 'Raw Input skipped: test input seam'
 
 
 class CommandPacket(ctypes.Structure):
@@ -115,7 +96,6 @@ assert ctypes.sizeof(CopyData) == 24, 'COPYDATASTRUCT is 24 bytes in a 64-bit pr
 ENUM_WINDOWS = ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
 # Every user32 function the seam suite may call. Nothing here moves the pointer, synthesizes
 # input or changes the foreground window; anything else is unreachable through `user32`.
-# ShowWindowAsync is only ever called with SW_SHOWMINNOACTIVE (Reel.minimize_quietly).
 _USER32 = {
     'SetProcessDpiAwarenessContext': ([ctypes.c_void_p], w.BOOL),
     'FindWindowW': ([w.LPCWSTR, w.LPCWSTR], w.HWND),
@@ -126,10 +106,8 @@ _USER32 = {
     'GetWindowRect': ([w.HWND, ctypes.POINTER(w.RECT)], w.BOOL),
     'IsWindow': ([w.HWND], w.BOOL),
     'IsWindowVisible': ([w.HWND], w.BOOL),
-    'IsIconic': ([w.HWND], w.BOOL),
-    'ShowWindowAsync': ([w.HWND, ctypes.c_int], w.BOOL),
-    'GetDpiForWindow': ([w.HWND], w.UINT),
     'GetForegroundWindow': ([], w.HWND),
+    'GetDoubleClickTime': ([], w.UINT),
     'MonitorFromPoint': ([w.POINT, w.DWORD], w.HANDLE),
     'GetMonitorInfoW': ([w.HANDLE, ctypes.POINTER(MonitorInfo)], w.BOOL),
     'PostMessageW': ([w.HWND, w.UINT, w.WPARAM, w.LPARAM], w.BOOL),
@@ -147,26 +125,8 @@ class _Bound:
             setattr(self, name, function)
 
 
-class Guid(ctypes.Structure):
-    _fields_ = [('Data1', w.DWORD), ('Data2', w.WORD), ('Data3', w.WORD), ('Data4', ctypes.c_ubyte * 8)]
-
-    @classmethod
-    def of(cls, value):
-        data = value.bytes
-        return cls(int.from_bytes(data[0:4], 'big'), int.from_bytes(data[4:6], 'big'), int.from_bytes(data[6:8], 'big'),
-                   (ctypes.c_ubyte * 8)(*data[8:]))
-
-
-class NotifyIconIdentifier(ctypes.Structure):
-    _fields_ = [('cbSize', w.DWORD), ('hWnd', w.HWND), ('uID', w.UINT), ('guidItem', Guid)]
-
-
 user32 = _Bound('user32', _USER32)
 kernel32 = _Bound('kernel32', {'GetSystemTimePreciseAsFileTime': ([ctypes.POINTER(ctypes.c_uint64)], None)})
-# Only reads where the Shell keeps a notification-area icon; nothing is added, changed or shown.
-shell32 = _Bound('shell32', {'Shell_NotifyIconGetRect': ([ctypes.POINTER(NotifyIconIdentifier), ctypes.POINTER(w.RECT)], ctypes.c_long)})
-# The installed reel's notification-area icon (kTrayGuid in src/main.cpp).
-TRAY_GUID = uuid.UUID('55f5d570-3345-477e-89fc-bc7a2e773133')
 # Physical pixels, like the per-monitor-aware reel.
 user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
@@ -207,16 +167,17 @@ def wait(predicate, description, timeout=6.0, interval=.01):
         time.sleep(interval)
 
 
-_last_stamp = 0
+_last_stamp, _stamp_lock = 0, threading.Lock()
 
 
 def filetime_now():
     """A strictly increasing FILETIME from the same clock as the reel's EventStamp."""
     global _last_stamp
     value = ctypes.c_uint64()
-    kernel32.GetSystemTimePreciseAsFileTime(ctypes.byref(value))
-    _last_stamp = max(value.value, _last_stamp + 1)
-    return _last_stamp
+    with _stamp_lock:
+        kernel32.GetSystemTimePreciseAsFileTime(ctypes.byref(value))
+        _last_stamp = max(value.value, _last_stamp + 1)
+        return _last_stamp
 
 
 def window_process(hwnd):
@@ -266,20 +227,6 @@ def work_area(point):
     assert user32.GetMonitorInfoW(user32.MonitorFromPoint(w.POINT(*point), MONITOR_DEFAULTTONEAREST), ctypes.byref(info))
     work = info.rcWork
     return work.left, work.top, work.right, work.bottom
-
-
-def tray_icon_rect(guid=None, hwnd=None, uid=1):
-    """The screen rectangle of a notification-area icon, by its GUID or its window and uID; None when
-    the Shell has no such icon. The installed reel's icon is found by TRAY_GUID from any process."""
-    identifier = NotifyIconIdentifier(cbSize=ctypes.sizeof(NotifyIconIdentifier))
-    if guid:
-        identifier.guidItem = Guid.of(guid)
-    else:
-        identifier.hWnd, identifier.uID = hwnd, uid
-    bounds = w.RECT()
-    if shell32.Shell_NotifyIconGetRect(ctypes.byref(identifier), ctypes.byref(bounds)) != 0:
-        return None
-    return bounds.left, bounds.top, bounds.right, bounds.bottom
 
 
 def primary_work_area():
@@ -367,12 +314,6 @@ class Diagnostics:
     @property
     def surface_draws(self):
         return int(re.search(r'surface draws=(\d+)', self.text).group(1))
-
-    @property
-    def rebuilds(self):
-        """(pages built, seats that appeared): an update in place adds to neither."""
-        return (int(re.search(r'pages built=(\d+)', self.text).group(1)),
-                int(re.search(r'seat appears=(\d+)', self.text).group(1)))
 
     def flag(self, key):
         return self.values.get(key) == '1'
@@ -481,11 +422,6 @@ class Reel:
         return subprocess.run([str(self.exe), *arguments], env=self.environment(), creationflags=CREATE_NO_WINDOW,
                               timeout=timeout).returncode
 
-    def owned_windows(self, class_name=None):
-        if self.process is None:
-            return []
-        return [entry for entry in process_windows(self.process.pid) if class_name is None or entry[1] == class_name]
-
     # Channels ----------------------------------------------------------------------------
     def _copy_data(self, tag, packet):
         copy = CopyData(tag, ctypes.sizeof(packet), ctypes.cast(ctypes.pointer(packet), ctypes.c_void_p))
@@ -559,9 +495,6 @@ class Reel:
         steps.append(self.release_button(end))
         return steps
 
-    def right_click(self, point=None):
-        return self.test_input(RIGHT_CLICK, point or self.center())
-
     def key(self, vk):
         return self.test_input(KEY, vk=vk)
 
@@ -587,9 +520,6 @@ class Reel:
     def launches(self):
         return self.marker.read_text(encoding='utf-8').count('launched') if self.marker.exists() else 0
 
-    def launch_arguments(self):
-        return self.arguments.read_text(encoding='utf-8').splitlines() if self.arguments.exists() else []
-
     def launch_environment(self):
         """One 'SESSIONNAME=<value>' line per probe launch."""
         return self.launch_env.read_text(encoding='utf-8').splitlines() if self.launch_env.exists() else []
@@ -607,14 +537,6 @@ class Reel:
 
     def visible(self):
         return bool(self.hwnd and user32.IsWindowVisible(self.hwnd))
-
-    def iconic(self):
-        return bool(user32.IsIconic(self.hwnd))
-
-    def minimize_quietly(self):
-        """Make the test window iconic without activating it; the pointer and the foreground stay put."""
-        assert user32.ShowWindowAsync(self.hwnd, SW_SHOWMINNOACTIVE), 'ShowWindowAsync was refused.'
-        wait(self.iconic, 'the iconic test window')
 
     def hidden(self, timeout=6):
         wait(lambda: not self.visible(), 'completion of the closing animation', timeout)

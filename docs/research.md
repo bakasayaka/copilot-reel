@@ -36,7 +36,7 @@ Copilot Reel now implements the documented extension and URI/fast-path states. A
 
 A later UI Automation inspection of the actual Windows Settings keyboard page observed a visible, enabled `Copilot Reel` item in the Copilot customization control. The current selected route also matches `CopilotReel.Desktop_nks6vs6sjb1qw!App`, and registration verification reports `SelectedByUser=true`. This confirms recognition and the current selection on this machine. It does not establish that the inspection tool itself changed the selection or that every signing configuration will be accepted.
 
-Automated tests exercised process handoff, Raw Input selection, release-to-launch, cancellation, and synthetic fast-path messages against the actual controller. These runtime results are distinct from the static analysis. Physical-key delivery remains unverified. See [validation status](validation.md).
+Automated tests exercised process handoff, Raw Input selection, release-to-launch, cancellation, and synthetic fast-path messages against the actual controller. These runtime results are distinct from the static analysis.
 
 ## Evidence boundaries
 

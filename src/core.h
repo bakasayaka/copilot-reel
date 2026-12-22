@@ -5,6 +5,8 @@
 #include <optional>
 #include <string_view>
 #include <cstdint>
+#include <cstdlib>
+#include <utility>
 
 namespace reel {
 constexpr double kPi = 3.14159265358979323846;
@@ -64,6 +66,14 @@ public:
     void PageShown(uint64_t stamp) {persistent_=true;held_=false;pageAt_=std::max(pageAt_,stamp);}
     void Closed() {persistent_=held_=false;}
     void EndHold() {held_=false;}
+    // The preferred agent was just opened by a tap.
+    void Launched(uint64_t stamp) {launchedAt_=stamp;}
+    // One press can arrive twice at a cold start: as the start itself, and as a second activation by the
+    // Shell that another process passes on, stamped when that process began: before the launch or in the
+    // moment after it. Only a recent launch counts, so a clock that was set back never silences a tap.
+    bool SamePress(uint64_t stamp) const {
+        return launchedAt_ && stamp<launchedAt_+kMoment && launchedAt_<stamp+kOnePress;
+    }
     CopilotRoute Tap(uint64_t stamp,ReelContext reel) const {
         if(reel.blocked)return CopilotRoute::Ignore;
         if(!reel.open)return CopilotRoute::LaunchPreferred;
@@ -85,9 +95,64 @@ public:
     bool Persistent() const {return persistent_;}
     bool Held() const {return held_;}
 private:
+    static constexpr uint64_t kOnePress=100'000'000,kMoment=2'500'000;  // 10 s and 250 ms in FILETIME units
     HoldOrdering ordering_;
     bool persistent_=false,held_=false;
-    uint64_t pageAt_=0;
+    uint64_t pageAt_=0,launchedAt_=0;
+};
+
+// Whether the Copilot key has really been let go. The Shell also reports a release when another window takes the
+// focus while the key is down, and a new hold 0.3 s later; so a release counts only once the key itself is up, and
+// until then the reel samples the key. One reading can fall between two repeats of the key, so it takes a few.
+class KeyWatch {
+public:
+    void Start() {up_=0;}
+    bool Released(bool down) {up_=down?0:up_+1;return up_>=kSamples;}
+private:
+    static constexpr int kSamples=4;  // 60 ms at one sample every 15 ms
+    int up_=0;
+};
+
+// When an open menu leaves by itself, as Windows' own flyouts do: after a click beside it, or once another
+// app is in front. The opening hold is no menu yet: its release decides. The first moment belongs to
+// opening the menu: the second click of a double click on the tray icon, or a tray flyout that hands the
+// focus back as it closes. The window reports what happened, in GetTickCount64 milliseconds.
+enum class FocusRoute { Stay, Wait, TakeBack, Dismiss };
+class MenuDismissal {
+public:
+    // A moment lasts as long as the system's double click, but never less than 0.7 s.
+    void DoubleClickTime(uint64_t milliseconds) {moment_=std::max(kMoment,milliseconds);}
+    void Opened(uint64_t now) {openedAt_=now;}
+    void Dismissed(uint64_t now) {dismissedAt_=now;}
+    void CopilotEvent(uint64_t now) {copilotAt_=now;}
+    // Reel size can shrink the plate away from under a pointer that is still clicking through its steps:
+    // a press at that place, give or take `slop` pixels, is not one beside the menu.
+    void Placed() {resized_=false;}
+    void Resized(int x,int y) {resized_=true;resizedX_=x;resizedY_=y;}
+    bool Settled(uint64_t now) const {return now-openedAt_>moment_;}
+    // A mouse button went down beside the plate of an open menu.
+    bool PressBeside(int x,int y,int slop,uint64_t now) const {
+        return Settled(now) && !(resized_ && std::abs(x-resizedX_)<=slop && std::abs(y-resizedY_)<=slop);
+    }
+    // The Copilot key puts a window of the Shell in front while it is down, and what it does to the
+    // foreground can arrive after its tap or release has.
+    bool KeyInUse(bool keyDown,uint64_t now) const {return keyDown || now-copilotAt_<kKeyEcho;}
+    void FocusLost(bool keyInUse) {keyTookFocus_=keyInUse;}
+    // Decided a moment after the focus went. The Copilot key never closes the menu it is used in: the menu
+    // takes the focus back once the key is done. With nothing in front the foreground is still changing hands.
+    FocusRoute Focus(bool menuBehind,bool nothingInFront,bool keyInUse) {
+        if(menuBehind && keyInUse) {keyTookFocus_=true;return FocusRoute::Wait;}
+        if(menuBehind && nothingInFront)return FocusRoute::Wait;
+        const bool key=std::exchange(keyTookFocus_,false);
+        return !menuBehind?FocusRoute::Stay:key?FocusRoute::TakeBack:FocusRoute::Dismiss;
+    }
+    // The click on the tray icon that closed the menu does not open it again.
+    bool JustDismissed(uint64_t now) const {return now-dismissedAt_<moment_;}
+private:
+    static constexpr uint64_t kMoment=700,kKeyEcho=1000;
+    uint64_t moment_=kMoment,openedAt_=0,dismissedAt_=0,copilotAt_=0;
+    bool keyTookFocus_=false,resized_=false;
+    int resizedX_=0,resizedY_=0;
 };
 
 inline int HitTest(double dx, double dy, unsigned count, double deadZone = vi::kCenterZoneRadius) {
@@ -133,7 +198,8 @@ private:
 
 // KeyHold is a hold whose release no message reports (the Shell's argument-less activation
 // while the key is down): the resident polls the key instead.
-enum class Command : unsigned { Background, Settings, Preview, HoldStart, HoldStop, Cancel, Quit, Tap, Diagnostics, SmokeTest, KeyHold,
+// The numbers travel between processes (CommandPacket), so a removed command leaves its number unused.
+enum class Command : unsigned { Background, Settings, Preview, HoldStart, HoldStop, Cancel, Quit, Tap, Diagnostics, KeyHold=10,
     UpdateCheck, UpdateInstall, Invalid };
 
 inline Command ParseUri(std::wstring_view uri) {

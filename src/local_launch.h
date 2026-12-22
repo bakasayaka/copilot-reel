@@ -2,7 +2,6 @@
 #include "app_types.h"
 #include <algorithm>
 #include <cwctype>
-#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -32,6 +31,12 @@ std::wstring ShortcutTarget(const std::wstring& link);
 // is set. A variable that is already set is kept, and an empty value (CLIENTNAME in a console
 // session) stays undefined, as Explorer leaves it. Returns the names it set.
 std::vector<std::wstring> InheritSessionEnvironment();
+
+// Brings variables that were added or changed since the reel started, such as an installer's PATH,
+// into the process environment, from the block Windows would give a program started now. Explorer
+// does the same on the WM_SETTINGCHANGE "Environment" broadcast. Variables of this process alone stay,
+// and one that was deleted stays until the reel starts again. Returns the names it changed.
+std::vector<std::wstring> RefreshEnvironment();
 
 // The arguments a shortcut launches with (a profile, a project, a URL): the first non-empty
 // arguments along a chain of up to four links, read without Resolve; empty when there are
@@ -69,20 +74,5 @@ inline bool IsLocalApplication(const AppTarget& app) {
     const auto colon=target.find(L':');
     if(colon!=target.npos && (colon!=1 || target.size()<3 || (target[2]!=L'\\' && target[2]!=L'/')))return false;
     return target.ends_with(L".exe") || target.ends_with(L".lnk");
-}
-
-inline std::optional<AppTarget> LocalReplacement(const AppTarget& source,const std::vector<AppTarget>& presets) {
-    if(IsLocalApplication(source))return source;
-    if(source.kind!=TargetKind::Shell || !source.arguments.empty() || !source.workingDirectory.empty())return {};
-    auto target=LaunchIdentity(source.target);
-    if(target.ends_with(L"/"))target.pop_back();
-    std::wstring_view name;
-    if(target==L"https://chatgpt.com" || target==L"https://chat.openai.com")name=L"ChatGPT / Codex";
-    else if(target==L"https://claude.ai")name=L"Claude Desktop";
-    else return {};
-    for(const auto& preset:presets)if(preset.name==name && IsLocalApplication(preset)) {
-        auto result=preset;result.name=source.name;return result;
-    }
-    return {};
 }
 }

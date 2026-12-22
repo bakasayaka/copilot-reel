@@ -51,7 +51,7 @@
 
 <h2 align="center">像 Windows 自带的一样</h2>
 
-<p align="center">深色或浅色、强调色、透明效果和高对比度，都跟随 Windows 设置；登录时安静地在后台启动，从不抢走键盘焦点。通知区域的图标也可以换成与任务栏一致的单色标志：在 + 中选择「托盘图标」，或右键单击图标，勾选「单色图标」。</p>
+<p align="center">深色或浅色、强调色、透明效果和高对比度，都跟随 Windows 设置；登录时安静地在后台启动，按住按键打开时也不会抢走键盘焦点。通知区域的图标也可以换成与任务栏一致的单色标志：在 + 中选择「托盘图标」，或右键单击图标，勾选「单色图标」。</p>
 
 <br>
 
@@ -71,10 +71,10 @@
 4. **把按键交给它**：在**设置 › 个性化 › 文本输入**中，找到**自定义键盘上的 Copilot 键**，选择 **Copilot Reel**。
 
 > [!TIP]
-> 每台电脑只需信任一次证书。以后的新版本在 **+ › 关于** 里安装即可。
+> 以后的新版本在 **+ › 关于** 里安装即可。证书只需信任一次；如果以后的版本换了新证书，「关于」里会显示**获取新证书**：从最新版本页面下载它，再按第 2 步操作一遍。
 
 > [!NOTE]
-> S 模式下的 Windows 只能安装 Microsoft Store 中的应用，因此无法安装 Copilot Reel。
+> S 模式下的 Windows 只能安装 Microsoft Store 中的应用，因此无法安装 Copilot Reel。「智能应用控制」（**Windows 安全中心 › 应用和浏览器控制**）也可能拦截它，因为它用的是项目自己的证书。
 
 ## 常见问题
 
@@ -114,7 +114,7 @@
 在<b>设置 › 应用 › 已安装的应用</b>中卸载 Copilot Reel，然后在以管理员身份运行的 PowerShell 中删除证书：
 
 ```powershell
-Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Thumbprint -eq '061ED5990CEBC4F2D7C252ABE3EFE7EB99D6239F' | Remove-Item
+Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -eq 'CN=CopilotReel Development' | Remove-Item
 ```
 </details>
 

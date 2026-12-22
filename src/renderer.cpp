@@ -60,7 +60,8 @@ bool SameAppearance(const Appearance& a, const Appearance& b) {
         Same(a.plateStroke, b.plateStroke) && Same(a.ringIdle, b.ringIdle) && Same(a.accent, b.accent) &&
         Same(a.accentText, b.accentText) && Same(a.textOnAccent, b.textOnAccent) &&
         Same(a.selection, b.selection) && Same(a.selectionText, b.selectionText) && Same(a.critical, b.critical) &&
-        Same(a.criticalFill, b.criticalFill) && Same(a.textOnCritical, b.textOnCritical);
+        Same(a.criticalFill, b.criticalFill) && Same(a.textOnCritical, b.textOnCritical) &&
+        Same(a.disabledText, b.disabledText);
 }
 bool DeviceLost(HRESULT hr) {
     return hr == D2DERR_RECREATE_TARGET || hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET;
@@ -119,7 +120,7 @@ struct OrbitRenderer::Impl {
     UINT dpi = 96;
     // `closing` covers the exit animation: the tree is still attached, but nothing may
     // re-show content until Hide or the next Show.
-    bool ready = false, visible = false, closing = false, backdrop = false, softwareDevice = false;
+    bool ready = false, visible = false, closing = false, backdrop = false;
     bool contentDirty = true, appearanceSet = false;
     unsigned surfaceDraws = 0;
     // Pages built and seats that appeared (faded in and scaled up when animated), so diagnostics
@@ -300,18 +301,16 @@ struct OrbitRenderer::Impl {
         // Root is attached by Show. Hidden state has no active composition tree.
     }
 
+    // Windows' software device (WARP) paints the reel: about twenty small pictures, once. DWM
+    // composes, blurs and animates them on the GPU as before. The display driver, about 30 MB of a
+    // resident process, thus stays out of it, and a driver reset cannot take the device away. The
+    // second flag keeps WARP on the calling thread, so this device leaves no pool of idle workers.
     void CreateDevices() {
         d3d = nullptr;
         d2d = nullptr;
-        softwareDevice = false;
-        UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0,
-            D3D11_SDK_VERSION, d3d.put(), nullptr, nullptr))) {
-            d3d = nullptr;
-            softwareDevice = true;
-            winrt::check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0,
-                D3D11_SDK_VERSION, d3d.put(), nullptr, nullptr));
-        }
+        winrt::check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS,
+            nullptr, 0, D3D11_SDK_VERSION, d3d.put(), nullptr, nullptr));
         if (!d2dFactory) {
             D2D1_FACTORY_OPTIONS options{};
             winrt::check_hresult(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -458,8 +457,6 @@ struct OrbitRenderer::Impl {
         DwmSetWindowAttribute(window, DWMWA_USE_HOSTBACKDROPBRUSH, &enable, sizeof(enable));
         if (!appearance.transparency || appearance.highContrast) {
             backdropStatus = appearance.highContrast ? L"solid (high contrast)" : L"solid (transparency disabled)";
-        } else if (softwareDevice) {
-            backdropStatus = L"solid (software rendering fallback)";
         } else {
             try {
                 if (capabilities && (!capabilities.AreEffectsSupported() || !capabilities.AreEffectsFast()))
@@ -1654,7 +1651,8 @@ bool OrbitRenderer::Initialize(std::wstring& error) {
     return impl_->ready && error.empty();
 }
 void OrbitRenderer::Resize(UINT dpi) {
-    if (!impl_->ready || impl_->dpi == dpi || !dpi) return;
+    if (!dpi || impl_->dpi == dpi) return;
+    if (!impl_->ready) { impl_->dpi = dpi; return; }
     impl_->Run([&] {
         impl_->dpi = dpi;
         // Text sizes and optical masters follow the device pixels.
@@ -1747,7 +1745,7 @@ std::wstring OrbitRenderer::Diagnostics() const {
         L"; center steps=" + (self.centerSteps.empty() ? std::wstring(L"none") : self.centerSteps) +
         L"; name role=" + (self.labelText.empty() ? L"none" : self.labelDisabled ? L"secondary" : L"foreground") +
         L"; lifted=" + (page && page->drag >= 0 && page->items[page->drag].lifted ? L"raster" : L"none") +
-        L"; device=" + (self.softwareDevice ? L"WARP" : L"hardware") +
+        L"; device=WARP" +
         (self.lastError.empty() ? L"" : L"; last error=" + self.lastError);
 }
 } // namespace reel

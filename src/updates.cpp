@@ -39,7 +39,7 @@ namespace wh = winrt::Windows::Web::Http;
 constexpr wchar_t kFeed[] = L"https://api.github.com/repos/bakasayaka/copilot-reel/releases?per_page=10";
 constexpr wchar_t kPackageName[] = L"CopilotReel.Desktop";
 constexpr wchar_t kPublisher[] = L"CN=CopilotReel Development";
-// A package is about 1.4 MB; anything far larger is not ours.
+// A package is about 8 MB; anything far larger is not ours.
 constexpr unsigned long long kMaxPackage = 64ull << 20;
 
 #if defined(_M_ARM64)
@@ -116,7 +116,7 @@ template <class Operation> auto Finish(Operation&& operation, std::chrono::secon
 // Why Windows refuses a package signed with a certificate it does not trust, in words a user can act on.
 std::wstring TrustAdvice(HRESULT code) {
     if (code == CERT_E_UNTRUSTEDROOT || code == CERT_E_CHAINING || code == static_cast<HRESULT>(TRUST_E_NOSIGNATURE))
-        return L"; this computer does not trust the package's certificate: import the CopilotReel-Development.cer of that release";
+        return L"; this computer does not trust the package's certificate: import the .cer of that release";
     return {};
 }
 
@@ -163,7 +163,7 @@ std::wstring StageName(UpdateStage stage) {
 }
 
 std::optional<PackageVersion> ParseVersion(std::wstring_view text) {
-    if (!text.empty() && (text.front() == L'v' || text.front() == L'V')) text.remove_prefix(1);
+    if (!text.empty() && std::wstring_view(L"vVrR").find(text.front()) != text.npos) text.remove_prefix(1);
     if (const auto dash = text.find(L'-'); dash != text.npos) text = text.substr(0, dash);
     unsigned parts[4]{};
     size_t count = 0;
@@ -222,7 +222,8 @@ std::optional<UpdateOffer> NewestUpdate(std::wstring_view json, const PackageVer
             if (!named || *named != *version) continue;
             const auto url = text(asset, L"browser_download_url");
             if (!url.starts_with(L"https://") && !(loopback && url.starts_with(L"http://127.0.0.1:"))) continue;
-            UpdateOffer offer{*version, tag, name, url};
+            const bool successor = tag.starts_with(L'r') || tag.starts_with(L'R');
+            UpdateOffer offer{*version, tag, name, url, std::wstring(kTrustedSigners[successor ? std::size(kTrustedSigners) - 1 : 0])};
             if (const auto digest = Lower(text(asset, L"digest")); digest.starts_with(L"sha256:") && digest.size() == 7 + 64)
                 offer.sha256 = digest.substr(7);
             if (asset.HasKey(L"size") && asset.GetNamedValue(L"size").ValueType() == wj::JsonValueType::Number)
@@ -254,6 +255,24 @@ std::wstring FileSha256(const std::wstring& path) {
     if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0);
     CloseHandle(file);
     return result;
+}
+
+bool CertificateInstalled(std::wstring_view thumbprint) {
+    BYTE hash[20]{};
+    DWORD size = sizeof(hash);
+    if (!CryptStringToBinaryW(thumbprint.data(), static_cast<DWORD>(thumbprint.size()), CRYPT_STRING_HEXRAW, hash, &size, nullptr, nullptr) ||
+        size != sizeof(hash)) return false;
+    CRYPT_HASH_BLOB wanted{size, hash};
+    for (const wchar_t* name : {L"TrustedPeople", L"Root"}) {
+        const HCERTSTORE store = CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, 0,
+            CERT_SYSTEM_STORE_LOCAL_MACHINE | CERT_STORE_OPEN_EXISTING_FLAG | CERT_STORE_READONLY_FLAG, name);
+        if (!store) continue;
+        const auto* found = CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_SHA1_HASH, &wanted, nullptr);
+        if (found) CertFreeCertificateContext(found);
+        CertCloseStore(store, 0);
+        if (found) return true;
+    }
+    return false;
 }
 
 PackageCheck CheckPackage(const std::wstring& path) {
@@ -340,6 +359,7 @@ struct Updater::Shared {
     std::optional<PackageIdentity> running;  // none: nothing to update
     std::wstring feed;
     bool dryRun = false;                      // a test instance stops after verifying
+    std::wstring testSigner;                  // a test feed's releases announce this certificate instead
     // Worker side: where packages are downloaded, resolved on first use, and whether the folder was
     // cleared of an earlier update's package.
     std::wstring downloads;
@@ -369,7 +389,9 @@ struct Updater::Shared {
     }
     std::optional<UpdateOffer> FetchOffer() {
         const auto response = Get(feed, VersionText(running->version), L"application/vnd.github+json", 30s);
-        return NewestUpdate(Finish(response.Content().ReadAsStringAsync(), 30s), running->version, running->architecture, dryRun);
+        auto offer = NewestUpdate(Finish(response.Content().ReadAsStringAsync(), 30s), running->version, running->architecture, dryRun);
+        if (offer && !testSigner.empty()) offer->signer = testSigner;
+        return offer;
     }
     // Runs `work` on a worker thread with its own apartment; false when no thread could start.
     template <class Work> static bool Run(const std::shared_ptr<Shared>& shared, Work work) {
@@ -423,6 +445,7 @@ Updater::Updater(HWND window, UINT message) : shared_(std::make_shared<Shared>()
         s.running = PackageIdentity{kPackageName, kPublisher, kBuiltArchitecture, version.value_or(PackageVersion{})};
         s.feed = feed;
         s.dryRun = true;
+        s.testSigner = Environment(L"COPILOT_REEL_TEST_SIGNER");
     }
     if (!s.running) s.snapshot.stage = UpdateStage::Unavailable;
 }
@@ -489,7 +512,8 @@ bool Updater::Check() {
 bool Updater::Install() {
     {
         std::lock_guard guard(shared_->lock);
-        if (!shared_->running || shared_->busy || !shared_->snapshot.offer) return false;
+        if (!shared_->running || shared_->busy || !shared_->snapshot.offer ||
+            !CertificateInstalled(shared_->snapshot.offer->signer)) return false;
         shared_->busy = true;
         shared_->snapshot.stage = UpdateStage::Installing;
         shared_->snapshot.error.clear();
@@ -507,7 +531,8 @@ bool Updater::Install() {
                 s.snapshot.offer = offer;
                 s.snapshot.checkedAt = UnixNow();
             }
-            if (offer) {
+            // Without its certificate, which a newer release can need, Windows would refuse the package.
+            if (offer && CertificateInstalled(offer->signer)) {
                 // A fixed name: the asset's own name never becomes a path.
                 const auto path = s.Downloads() + L"\\CopilotReel-update.msix", partial = path + L".partial";
                 std::filesystem::create_directories(s.downloads);
@@ -515,7 +540,8 @@ bool Updater::Install() {
                 const auto response = Get(offer->url, VersionText(s.running->version), L"application/octet-stream", 60s);
                 if (const auto length = response.Content().Headers().ContentLength(); length && length.Value() > kMaxPackage)
                     throw std::runtime_error("the package is too large");
-                const auto buffer = Finish(response.Content().ReadAsBufferAsync(), 300s);
+                // Half an hour lets a 5 kB/s link finish; nothing waits for this thread meanwhile.
+                const auto buffer = Finish(response.Content().ReadAsBufferAsync(), 30min);
                 if (buffer.Length() > kMaxPackage || (offer->size && buffer.Length() != offer->size))
                     throw std::runtime_error("the download has the wrong size");
                 HANDLE file = CreateFileW(partial.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -594,6 +620,7 @@ std::wstring Updater::Diagnostics() const {
     const auto& s = shared_->snapshot;
     std::wstring text = L"updateStage=" + StageName(s.stage) +
         L"\r\nupdateOffer=" + (s.offer ? VersionText(s.offer->version) + L"|" + s.offer->asset : std::wstring()) +
+        L"\r\nupdateCertificate=" + (!s.offer ? L"" : CertificateInstalled(s.offer->signer) ? L"installed" : L"missing") +
         L"\r\nupdateVerified=" + (shared_->verified ? L"1" : L"0") +
         L"\r\nupdatePrepared=" + (shared_->prepared.empty() ? L"0" : L"1") +
         L"\r\nupdateError=" + s.error +

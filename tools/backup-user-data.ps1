@@ -25,6 +25,9 @@ for($index=0;$index -lt $dataRoots.Count;$index++) {
             }
         }
     }
+    # A list the reel could not read waits beside the new one under this name; a reinstall deletes the folder.
+    Get-ChildItem -LiteralPath $dataRoots[$index] -Filter '*.unreadable.*.bak' -ErrorAction SilentlyContinue |
+        ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $backupRoot "$index-$($_.Name)")}
 }
 $selection=Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\Shell\BrandedKey' -ErrorAction SilentlyContinue
 $metadata=[pscustomobject]@{

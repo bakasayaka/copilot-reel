@@ -43,14 +43,18 @@
 #include <memory>
 #include <mutex>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 #include <thread>
+#include <utility>
 #include <variant>
 
 namespace reel {
 namespace {
-constexpr UINT kSmokeTimer=101, kIdleTimer=102, kCloseTimer=103, kKeyPollTimer=104, kUpdateTimer=105;
+constexpr UINT kIdleTimer=102, kCloseTimer=103, kKeyPollTimer=104, kUpdateTimer=105, kFocusTimer=106, kFrontTimer=107;
 constexpr UINT kLaunchFailedMessage=WM_APP+21, kPresetsReadyMessage=WM_APP+22, kIdleArtworkMessage=WM_APP+23, kUpdateMessage=WM_APP+24;
+// How many agents found on the PC a first profile starts with.
+constexpr size_t kSeededAgents=6;
 constexpr UINT kCommandPreview=201,kCommandSettings=202,kCommandDiagnostics=203,kCommandExit=204,kCommandTrayIcon=205;
 constexpr ULONG_PTR kIpcMagic=0x5245454c;
 constexpr PROPERTYKEY kFastPathKey={{0x38652bca,0x4329,0x4e74,{0x86,0xf9,0x39,0xcf,0x29,0x34,0x5e,0xea}},2};
@@ -67,6 +71,8 @@ uint64_t EventStamp(bool processCreation=false) {
 // device-pixel grid, and the edge clamp and the work-area shrink see the size as it is drawn.
 double ReelScale() {return vi::kReelScale*vi::kReelSizeSteps[CurrentReelSize()];}
 UINT ReelDpi(UINT monitorDpi) {return (std::max)(1u,static_cast<UINT>(std::lround(monitorDpi*ReelScale())));}
+// The DPI the reel most likely opens at: what is painted while it is hidden is painted at this one.
+UINT ExpectedReelDpi() {return ReelDpi(CurrentVisualOverride().dpi?CurrentVisualOverride().dpi:GetDpiForSystem());}
 CommandPacket CaptureCommand(Command command,bool cold=false) {
     CommandPacket result;result.command=command;result.stamp=EventStamp(cold);result.pointer=CursorPosition();return result;
 }
@@ -114,7 +120,6 @@ Command CommandLine() {
         else if(arg==L"--diagnostics") result=Command::Diagnostics;
         else if(arg==L"--update-check") result=Command::UpdateCheck;
         else if(arg==L"--update-install") result=Command::UpdateInstall;
-        else if(arg==L"--smoke-test") result=Command::SmokeTest;
         else result=Command::Invalid;
     } else if(count==3 && std::wstring_view(args[1])==L"--copilot-uri") result=ParseUri(args[2]);
     else if(count!=1) result=Command::Invalid;
@@ -186,13 +191,19 @@ std::wstring WindowOwner(HWND window) {
     const auto image=ProcessImage(pid);
     return (image.empty()?std::wstring(L"unknown"):std::filesystem::path(image).filename().wstring())+L":"+name;
 }
-// The taskbar is not one of them: it keeps the foreground after Win+T, Win+B or a click on a
-// taskbar button, and a key tap made then must still open the preferred agent.
+// App Installer starts the app it has just installed or updated. The taskbar is not one of them: it
+// keeps the foreground after Win+T, Win+B or a click on a taskbar button, and a key tap made then
+// must still open the preferred agent.
 bool ShellLauncherWindow(HWND window) {
     if(!window)return false;
     DWORD pid=0;GetWindowThreadProcessId(window,&pid);
     const auto file=LaunchIdentity(std::filesystem::path(ProcessImage(pid)).filename().wstring());
-    return file==L"startmenuexperiencehost.exe" || file==L"searchhost.exe" || file==L"searchapp.exe";
+    return file==L"startmenuexperiencehost.exe" || file==L"searchhost.exe" || file==L"searchapp.exe" || file==L"appinstaller.exe";
+}
+// Newer Windows builds put this window of the Shell in front while the Copilot key is pressed.
+bool KeyPressWindow(HWND window) {
+    wchar_t name[128]{};
+    return window && GetClassNameW(window,name,128) && std::wstring_view(name)==L"CopilotKeyPressFocusFrame";
 }
 // Packaged activations only; an unpackaged process has no activation arguments.
 winrt::Windows::ApplicationModel::Activation::ActivationKind ActivatedKind(bool& known) {
@@ -232,8 +243,18 @@ HRESULT Activate(const AppTarget& target) {
     return hr;
 }
 void ReportLaunchFailure(const AppTarget& target,HRESULT hr) {
+    constexpr HRESULT declined=HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    // Windows says "canceled" for a shortcut whose program is missing, too. One on a share is not looked up,
+    // so it is always reported.
+    if(hr==declined && target.kind==TargetKind::Shell && LaunchIdentity(target.target).ends_with(L".lnk")) {
+        const auto program=ShortcutTarget(target.target);
+        if(std::filesystem::path(program).is_absolute() &&
+           (IsNetworkPath(program) || GetFileAttributesW(program.c_str())==INVALID_FILE_ATTRIBUTES))hr=HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    }
     wchar_t number[40]{};swprintf_s(number,L"0x%08X",static_cast<unsigned>(hr));
     Log(L"Launch failed "+std::wstring(number));
+    // The user answered No to an elevation prompt: the entry is fine.
+    if(hr==declined)return;
     MessageBoxW(nullptr,(std::wstring(Tr(L"Could not open: ",L"无法打开：",L"開けませんでした: "))+AppDisplayName(target)+Tr(L"\nCheck its target and arguments in + › Manage apps › Edit app.\n\n",L"\n请在 + › 管理应用 › 编辑应用 中检查它的目标与参数。\n\n",L"\n+ › アプリの管理 › アプリを編集 で対象と引数を確認してください。\n\n")+number).c_str(),kAppName,MB_OK|MB_ICONERROR);
 }
 struct LaunchFailure { AppTarget target; HRESULT hr=S_OK; };
@@ -334,8 +355,9 @@ bool ActivateRunning(const AppTarget& target) {
     },reinterpret_cast<LPARAM>(&search));
     if(!search.found || IsHungAppWindow(search.found))return false;
     if(IsIconic(search.found))ShowWindowAsync(search.found,SW_RESTORE);
-    const bool raised=SetForegroundWindow(search.found) && GetForegroundWindow()==search.found;
-    if(!raised)SwitchToThisWindow(search.found,TRUE);
+    const bool raised=SetForegroundWindow(search.found)!=FALSE;
+    // The foreground may still be changing hands here, so the controller logs who has it a moment later.
+    if(!raised || GetForegroundWindow()!=search.found)SwitchToThisWindow(search.found,TRUE);
     Log(L"Activated running target: "+target.name+(raised?L"":L" (switched; foreground refused)"));
     return true;
 }
@@ -345,8 +367,6 @@ public:
     // A press on a Manage tile (from, screen pixels) becomes a drag (active) past the drag threshold.
     struct Drag { int from=-1; POINT press{}; bool active=false; int slot=-1; bool overTrash=false; };
     HWND window=nullptr;
-    bool smoke=false;
-    explicit Controller(bool isSmoke):smoke(isSmoke) {}
     ~Controller() {
         appearance_.reset(); renderer_.reset();
         if(window) { WTSUnRegisterSessionNotification(window); RemoveTray(); }
@@ -357,6 +377,11 @@ public:
         ImmAssociateContextEx(window,nullptr,0);
         appearance_=std::make_unique<AppearanceSource>(window);
         renderer_=std::make_unique<OrbitRenderer>(window);
+        // The renderer knows everything its first frame depends on before it paints, so each surface is
+        // painted once, while the reel is still hidden, and the first opening paints none.
+        RefreshAppearance();
+        renderer_->SetLanguage(CurrentLanguage());renderer_->SetReelSize(ReelSizePercent(CurrentReelSize()));
+        renderer_->Resize(ExpectedReelDpi());
         std::wstring error;
         if(!renderer_->Initialize(error)) {
             Log(L"Renderer initialization failed: "+error);
@@ -364,16 +389,14 @@ public:
         }
         WTSRegisterSessionNotification(window,NOTIFY_FOR_THIS_SESSION);
         if(!CurrentVisualOverride().raw.empty())Log(L"Visual override: "+CurrentVisualOverride().raw);
-        renderer_->SetLanguage(CurrentLanguage());renderer_->SetReelSize(ReelSizePercent(CurrentReelSize()));
         PreloadOfficialIconAssets();
-        RefreshAppearance();
         // The icon comes first, so a configuration error found by Reload has an icon to show its notice on.
         // A test instance is invisible to the Shell, the tray and the user's hotkey, unless the seam
         // asks for its hidden tray icon (TestTrayIcon).
         if(HasTray())AddTray();
         Reload();
         // A cold start serves a Copilot key press; discovery waits on a worker unless Reload needed it.
-        RefreshPresets();
+        if(presets_.empty())RefreshPresets();
         updater_=std::make_unique<Updater>(window,kUpdateMessage);ScheduleUpdates();
         if(CurrentTestInput().active) {
             ready_=true;const auto pointer=CursorPosition();
@@ -383,8 +406,9 @@ public:
         // This ordinary optional shortcut opens click-to-select preview; it never intercepts Copilot.
         hotkey_=RegisterHotKey(window,1,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'R')!=FALSE;
         ready_=true;
-        RegisterFastPath(window);
-        Log(L"Ready; fast-path HWND registered; Ctrl+Alt+R "+std::wstring(hotkey_?L"available":L"unavailable"));
+        const bool fastPath=RegisterFastPath(window);
+        Log(std::wstring(fastPath?L"Ready; fast-path HWND registered":L"Ready; fast-path HWND could not be registered")+
+            L"; Ctrl+Alt+R "+(hotkey_?L"available":L"unavailable"));
         return true;
     }
     void CommandReceived(Command command) { CommandReceived(CaptureCommand(command)); }
@@ -397,8 +421,12 @@ public:
     void DispatchQueued() {
         if(pending_.empty())return;
         const auto event=pending_.front();pending_.pop_front();
-        if(const auto* command=std::get_if<CommandPacket>(&event))CommandReceived(*command);
-        else TestInputReceived(std::get<TestPacket>(event));
+        if(const auto* command=std::get_if<CommandPacket>(&event)) {
+            // Another process passes a second activation on as a tap or, once this one is ready, a preview.
+            const bool opens=command->command==Command::Tap || command->command==Command::Preview;
+            if(opens && !gesture_.Active() && input_.SamePress(command->stamp))Log(L"Second activation of one key press ignored");
+            else CommandReceived(*command);
+        } else TestInputReceived(std::get<TestPacket>(event));
     }
     // Synthetic pointer, click and key input for a test instance; it follows the real input paths.
     void TestInputReceived(const TestPacket& input) {
@@ -410,16 +438,24 @@ public:
         POINT client=input.screen;ScreenToClient(window,&client);
         switch(input.action) {
         case TestAction::Pointer:SetSyntheticCursor(input.screen);MovePointer();break;
+        // Raw Input reports every press on the desktop, on the plate or beside it, before the click arrives.
         case TestAction::Click:
+            SetSyntheticCursor(input.screen);PressedAnywhere();
             if(through(input.screen)) {MovePointer();Press(client);Click(client);}
             break;
-        case TestAction::Press:if(through(input.screen)) {MovePointer();Press(client);}break;
+        case TestAction::Press:
+            SetSyntheticCursor(input.screen);PressedAnywhere();
+            if(through(input.screen)) {MovePointer();Press(client);}
+            break;
         case TestAction::Release:
             // A press on a Manage tile holds the capture, so its release arrives wherever the pointer is.
             if(drag_.from>=0) {SetSyntheticCursor(input.screen);MovePointer();Click(client);}
             else if(through(input.screen)) {MovePointer();Click(client);}
             break;
-        case TestAction::RightClick:if(through(input.screen))Back();break;
+        case TestAction::RightClick:
+            SetSyntheticCursor(input.screen);PressedAnywhere();
+            if(through(input.screen))Back();
+            break;
         case TestAction::Key:
             if(input.vk==VK_ESCAPE && gesture_.Active() && !input_.Persistent())Cancel();else KeyDown(input.vk);
             break;
@@ -430,19 +466,24 @@ public:
             L"; drag="+std::to_wstring(drag_.active?drag_.from:-1)+L"; target="+DragTarget());
     }
     void RealInputIgnored() {++realInputIgnored_;}
-    // Nothing reaches the reel behind an editor or picker, and the Copilot key waits while a tile is dragged.
-    ReelContext Context() const {return {gesture_.Active(),editorOpen_ || drag_.active};}
+    // Nothing reaches the reel behind an editor, a picker or a message box over the open reel, and the
+    // Copilot key waits while a tile is dragged.
+    ReelContext Context() const {return {gesture_.Active(),editorOpen_ || drag_.active || !IsWindowEnabled(window)};}
     void CommandReceived(const CommandPacket& event) {
+        if(event.command==Command::Tap || event.command==Command::HoldStart || event.command==Command::HoldStop || event.command==Command::KeyHold)
+            dismissal_.CopilotEvent(GetTickCount64());
         switch(event.command) {
         case Command::Background: break;
         case Command::Settings: Cancel();Start(true,event.pointer,MenuPage::Settings,event.stamp);break;
         case Command::Preview: Start(true,event.pointer,MenuPage::Main,event.stamp);break;
         case Command::Tap:
             switch(input_.Tap(event.stamp,Context())) {
-            case CopilotRoute::LaunchPreferred:LaunchPreferred();break;
+            case CopilotRoute::LaunchPreferred:
+                if(starting_)input_.Launched(EventStamp());
+                LaunchPreferred();break;
             // Posted messages overtake queued mouse input: select from where the cursor is now.
             case CopilotRoute::Confirm:MovePointer();Confirm(gesture_.Selected());break;
-            default:if(gesture_.Active() || editorOpen_)Log(L"Copilot tap ignored");break;
+            default:Log(L"Copilot tap ignored");break;
             }break;
         case Command::HoldStart:case Command::KeyHold: {
             const bool poll=event.command==Command::KeyHold;
@@ -459,19 +500,19 @@ public:
             }break;
         }
         case Command::HoldStop:
-            switch(input_.HoldStop(event.stamp,Context())) {
-            case CopilotRoute::Release:Release();break;
-            case CopilotRoute::Confirm:MovePointer();Confirm(gesture_.Selected());break;
-            default:break;
-            }break;
+            // The Shell also says so when another window takes the focus while the key is down (KeyWatch, core.h).
+            if(input_.Held() && !CurrentTestInput().active && (GetAsyncKeyState(VK_F23)&0x8000)) {
+                Log(L"Release ignored: the Copilot key is still down; front="+WindowOwner(GetForegroundWindow()));
+                WatchCopilotKey();break;
+            }
+            ReleaseHold(event.stamp);break;
         case Command::Cancel: Cancel();break;
         case Command::Quit:
             quitting_=true;
             if(CloseOsd())DestroyWindow(window);else quitting_=false;break;
         case Command::Diagnostics: SaveDiagnostics();break;
         case Command::UpdateCheck: Log(updater_->Check()?L"Update check started (command)":L"Update check not started");break;
-        case Command::UpdateInstall: Log(updater_->Install()?L"Update install started (command)":L"Update install not started: no update found yet");break;
-        case Command::SmokeTest: BeginSmoke();break;
+        case Command::UpdateInstall: Log(updater_->Install()?L"Update install started (command)":L"Update install not started: no update found yet, or its certificate is missing");break;
         default: break;
         }
     }
@@ -486,14 +527,25 @@ public:
                 std::filesystem::path(item.target).is_absolute())LaunchTarget(item);
         else ChooseLocalApplication(preferred,true);
     }
-    // A cold Shell activation for a held Copilot key has no release message: poll the key.
-    void WatchCopilotKey() {if(input_.Held())SetTimer(window,kKeyPollTimer,15,nullptr);}
+    // The command this process was started with. Only a press that starts the reel can arrive a second time.
+    void StartWith(const CommandPacket& event) {starting_=true;CommandReceived(event);starting_=false;}
+    void ReleaseHold(uint64_t stamp) {
+        const auto route=input_.HoldStop(stamp,Context());
+        if(route!=CopilotRoute::Ignore)Log(L"Hold released; "+CopilotKeyState()+L"; front="+WindowOwner(GetForegroundWindow()));
+        if(route==CopilotRoute::Release)Release();
+        else if(route==CopilotRoute::Confirm) {MovePointer();Confirm(gesture_.Selected());}
+    }
+    // A cold Shell activation for a held Copilot key has no release message, and one that came while the key was
+    // still down says nothing: sample the key itself.
+    void WatchCopilotKey() {if(input_.Held()) {keyWatch_.Start();SetTimer(window,kKeyPollTimer,15,nullptr);}}
     void PollCopilotKey() {
-        if(!input_.Held()) {KillTimer(window,kKeyPollTimer);return;}
-        if(CopilotKeyHeld())return;
-        KillTimer(window,kKeyPollTimer);CommandReceived(CaptureCommand(Command::HoldStop));
+        if(input_.Held() && !keyWatch_.Released(CopilotKeyHeld()))return;
+        KillTimer(window,kKeyPollTimer);
+        if(input_.Held())ReleaseHold(EventStamp());
     }
     void KeepAlive() {SetTimer(window,kIdleTimer,60000,nullptr);}
+    // Whether a running app that was brought forward is in front now.
+    void LogFront() {KillTimer(window,kFrontTimer);Log(L"In front now: "+WindowOwner(GetForegroundWindow()));}
     // The effective DPI, canvas size and position of a reel opened at `pointer`, at the
     // current reel size. The canvas always stays inside the monitor's work area.
     bool PlaceReel(POINT pointer,UINT& dpi,int& size,WheelPlacement& placement) {
@@ -536,7 +588,7 @@ public:
         UINT dpi=96;int size=0;WheelPlacement placement{};
         if(!PlaceReel(pointer,dpi,size,placement))return false;
         previousForeground_=GetForegroundWindow();
-        page_=page;anchor_=pointer;dpi_=dpi;
+        page_=page;anchor_=pointer;dpi_=dpi;dismissal_.Placed();dismissal_.DoubleClickTime(GetDoubleClickTime());
         centerX_=placement.centerX;centerY_=placement.centerY;
         placing_=true;
         // A minimized window ignores the move and later shows at its old normal position.
@@ -558,7 +610,7 @@ public:
         pageShown_=false;RenderMenu();
         ShowWindow(window,SW_SHOWNOACTIVATE);renderer_->Show();
         RegisterRawInput(true);
-        if(preview)ActivateMenu();
+        if(preview) {dismissal_.Opened(GetTickCount64());ActivateMenu();}
         KeepAlive();
         RECT bounds{};GetWindowRect(window,&bounds);
         if(bounds.left!=placement.left || bounds.top!=placement.top) {
@@ -577,6 +629,41 @@ public:
         // A test instance never takes the user's focus.
         if(CurrentTestInput().active) {activationRequested_=true;return;}
         SetForegroundWindow(window);SetFocus(window);
+        if(GetForegroundWindow()!=window)Log(L"Windows did not give the menu the keyboard");
+    }
+    // What an open menu does when the user turns to something else: MenuDismissal (core.h) decides.
+    bool Dismissable() const {
+        return gesture_.Active() && input_.Persistent() && IsWindowEnabled(window) && dismissal_.Settled(GetTickCount64());
+    }
+    void Dismiss(const wchar_t* reason) {
+        gesture_.Cancel();Hide(false);dismissal_.Dismissed(GetTickCount64());
+        Log(std::wstring(L"Dismissed: ")+reason);
+    }
+    bool JustDismissed() const {return dismissal_.JustDismissed(GetTickCount64());}
+    // A mouse button went down somewhere on the desktop.
+    void PressedAnywhere() {
+        const POINT at=CursorPosition();
+        if(Dismissable() && drag_.from<0 && HitTestAt(at)!=HTCLIENT &&
+           dismissal_.PressBeside(at.x,at.y,MulDiv(4,dpi_,96),GetTickCount64()))Dismiss(L"a click beside the menu");
+    }
+    bool CopilotKeyInUse(HWND front) const {
+        const bool shell=!CurrentTestInput().active && (KeyPressWindow(front) || (GetAsyncKeyState(VK_F23)&0x8000));
+        return dismissal_.KeyInUse(input_.Held() || shell,GetTickCount64());
+    }
+    void FocusLost() {
+        if(!Dismissable())return;
+        dismissal_.FocusLost(CopilotKeyInUse(GetForegroundWindow()));
+        SetTimer(window,kFocusTimer,200,nullptr);
+    }
+    void CheckFocus() {
+        const HWND front=GetForegroundWindow();
+        DWORD pid=0;if(front)GetWindowThreadProcessId(front,&pid);
+        const bool behind=gesture_.Active() && input_.Persistent() && pid!=GetCurrentProcessId();
+        const auto route=dismissal_.Focus(behind,!front && !CurrentTestInput().active,behind && CopilotKeyInUse(front));
+        if(route==FocusRoute::Wait)return;
+        KillTimer(window,kFocusTimer);
+        if(route==FocusRoute::TakeBack)ActivateMenu();
+        else if(route==FocusRoute::Dismiss)Dismiss(L"another app is in front");
     }
     std::wstring MenuTitle() const {
         switch(page_) {
@@ -687,11 +774,17 @@ public:
         if(gesture_.ObservePointer((screen.x-centerX_)*96.0/dpi_,(screen.y-centerY_)*96.0/dpi_,static_cast<unsigned>(menu_.size())))
             renderer_->SetSelection(gesture_.Selected());
     }
+    // A setting that could not be saved says so, as an app list does: a tile that does nothing looks
+    // broken. A test instance only logs it.
+    void SaveFailed(const wchar_t* setting) {
+        Log(std::wstring(setting)+L" save failed");
+        if(!CurrentTestInput().active)MessageBoxW(window,SettingNotSaved().c_str(),kAppName,MB_OK|MB_ICONERROR);
+    }
     // The language tile and its later chevron step forward through EN, ZH and JA; the earlier
     // chevron and A step back. Every step wraps.
     void SwitchLanguage(int direction=1) {
         const auto language=StepLanguage(CurrentLanguage(),direction<0?-1:1);
-        if(!SaveLanguage(language)) {Log(L"Language save failed");return;}
+        if(!SaveLanguage(language)) {SaveFailed(L"Language");return;}
         SetLanguage(language);renderer_->SetLanguage(language);RenderMenu();RefreshOsdAppearance();
         Log(std::wstring(L"Language changed: ")+LocaleName(language));
     }
@@ -700,13 +793,14 @@ public:
     // and selection by direction from the plate center carries on unchanged.
     void NextReelSize() {
         const unsigned next=(CurrentReelSize()+1)%vi::kReelSizeCount;
-        if(!SaveReelSize(next)) {Log(L"Reel size save failed");return;}
+        if(!SaveReelSize(next)) {SaveFailed(L"Reel size");return;}
         SetReelSize(next);renderer_->SetReelSize(ReelSizePercent(next));
         UINT dpi=96;int size=0;WheelPlacement placement{};
         if(gesture_.Active() && PlaceReel(anchor_,dpi,size,placement)) {
             dpi_=dpi;centerX_=placement.centerX;centerY_=placement.centerY;
             placing_=true;SetWindowPos(window,HWND_TOPMOST,placement.left,placement.top,size,size,SWP_NOACTIVATE);placing_=false;
             renderer_->Resize(dpi_);
+            const POINT at=CursorPosition();dismissal_.Resized(at.x,at.y);
         }
         RenderMenu();
         Log(L"Reel size: "+std::to_wstring(ReelSizePercent(next))+L"%; DPI="+std::to_wstring(dpi_));
@@ -835,7 +929,10 @@ public:
         if(x*x+y*y<=kDeadZoneDip*kDeadZoneDip) {
             if(items_.size()>1 && TakeOut(drag.from,true)) {
                 renderer_->EndDrag(DragEnd::Remove);gesture_.Select(-1,count);RenderMenu(-1,true);
-            } else {renderer_->EndDrag(DragEnd::Cancel);Log(L"Drop on the trash ignored: the last app stays");}
+            } else {
+                renderer_->EndDrag(DragEnd::Cancel);
+                if(items_.size()<2)Log(L"Drop on the trash ignored: the last app stays");
+            }
             return;
         }
         const int slot=DropSlot(x,y,count,items_.size());
@@ -859,7 +956,7 @@ public:
         // Without a saved preference the first app is preferred; moving must not change what a tap opens.
         if(kept>=0 && PreferredTargetIndex(candidate)!=kept && !SavePreferredTarget(candidate[kept])) {
             std::wstring rollback;
-            if(SaveTargets(items_,rollback)) {Log(L"Move rolled back: the preferred agent could not be kept");return fail({});}
+            if(SaveTargets(items_,rollback)) {Log(L"Move rolled back: the preferred agent could not be kept");return fail(SettingNotSaved());}
             Log(L"Move kept: neither the preferred agent nor the previous order could be saved");
         }
         // Each tile reflows from its own previous slot; Add keeps the last one.
@@ -883,21 +980,10 @@ public:
             MessageBoxW(window,error.c_str(),kAppName,MB_OK|MB_ICONERROR);
             return false;
         };
-        // A parked list that could not be read is kept beside the new one, never overwritten.
-        const auto parkedPath=ParkedPath();
-        if(parkedUnread_ && GetFileAttributesW(parkedPath.c_str())!=INVALID_FILE_ATTRIBUTES) {
-            const auto backup=parkedPath+L".unreadable."+std::to_wstring(EventStamp())+L".bak";
-            if(!CopyFileW(parkedPath.c_str(),backup.c_str(),TRUE))
-                return fail(Tr(L"parked.ini could not be read or backed up, so no app can be taken out of the reel now.",
-                    L"无法读取或备份 parked.ini，暂时不能将应用移出轮盘。",
-                    L"parked.ini を読み取りもバックアップもできないため、今はアプリをリールから外せません。"));
-            Log(L"Unreadable parked list kept as "+backup);
-        }
         auto parked=parked_;Park(parked,items_[index]);
         auto candidate=items_;candidate.erase(candidate.begin()+index);
         std::wstring error;
         if(!SaveParked(parked,error))return fail(error);
-        parkedUnread_=false;
         if(!SaveTargets(candidate,error)) {
             std::wstring ignored;
             if(!SaveParked(parked_,ignored))Log(L"Parked list not rolled back; the app stays in the reel and Add hides its copy");
@@ -940,15 +1026,15 @@ public:
             wchar_t value[8]{};
             return CurrentTestInput().active && GetEnvironmentVariableW(L"COPILOT_REEL_TEST_LAUNCH",value,8) && std::wstring_view(value)==L"log";
         }();
-        if(smoke)Log(L"Smoke simulated launch: "+target.name);
-        else if(logOnly)Log(L"Test launch logged: "+target.name);
-        else if(!ActivateRunning(target))Launch(target,window);
+        if(logOnly)Log(L"Test launch logged: "+target.name);
+        else if(ActivateRunning(target))SetTimer(window,kFrontTimer,300,nullptr);
+        else Launch(target,window);
     }
     bool PersistLocalTargets(const std::vector<AppTarget>& candidate,int preferred=-1) {
         const auto path=ConfigPath();
         if(GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES) {
             const auto backup=path+L".before-local-apps."+std::to_wstring(EventStamp())+L".bak";
-            if(!CopyFileW(path.c_str(),backup.c_str(),TRUE)) {Log(L"Local app migration backup failed");return false;}
+            if(!CopyFileW(path.c_str(),backup.c_str(),TRUE)) {Log(L"Configuration backup failed");return false;}
         }
         std::wstring error;
         if(!SaveTargets(candidate,error)) {Log(L"Local app configuration save failed");return false;}
@@ -964,14 +1050,13 @@ public:
     }
     void ChooseLocalApplication(int index,bool launchAfterSelection) {
         if(index<0 || static_cast<size_t>(index)>=items_.size() || editorOpen_)return;
-        gesture_.Cancel();Hide(false);FinishHide();
+        editorOpen_=true;gesture_.Cancel();Hide(false);FinishHide();
         std::array<wchar_t,32768> path{};
         OPENFILENAMEW picker{sizeof(picker)};picker.hwndOwner=window;
         picker.lpstrTitle=Tr(L"Choose a local application",L"选择本机应用",L"この PC のアプリを選択");
         picker.lpstrFilter=Tr(L"Applications and shortcuts\0*.exe;*.lnk\0\0",L"应用程序和快捷方式\0*.exe;*.lnk\0\0",L"アプリとショートカット\0*.exe;*.lnk\0\0");
         picker.lpstrFile=path.data();picker.nMaxFile=static_cast<DWORD>(path.size());
         picker.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_NODEREFERENCELINKS;
-        editorOpen_=true;
         const auto previousStyle=GetWindowLongPtrW(window,GWL_EXSTYLE);
         SetWindowLongPtrW(window,GWL_EXSTYLE,previousStyle&~WS_EX_NOACTIVATE);
         Log(L"Short tap requires a local application: "+items_[index].name);
@@ -1008,7 +1093,7 @@ public:
                 if(!IsVerifiedLocalApplication(items_[entry.index]))ChooseLocalApplication(entry.index,false);
                 else if(SavePreferredTarget(items_[entry.index])) {
                     Log(L"Preferred agent saved: "+items_[entry.index].name);Navigate(MenuPage::Manage);
-                }
+                } else SaveFailed(L"Preferred agent");
             }break;
         // The app leaves the reel and waits on Add with its settings, as from the Manage trash.
         case MenuAction::Remove:if(TakeOut(entry.index))Navigate(MenuPage::Manage);break;
@@ -1026,7 +1111,7 @@ public:
             auto preferences=CurrentUpdatePreferences();
             bool& value=entry.action==MenuAction::AutoCheck?preferences.autoCheck:preferences.autoInstall;
             value=!value;
-            if(!SaveUpdatePreferences(preferences)) {Log(L"Update preference save failed");break;}
+            if(!SaveUpdatePreferences(preferences)) {SaveFailed(L"Update preference");break;}
             Log(std::wstring(entry.action==MenuAction::AutoCheck?L"Automatic update checks ":L"Automatic update installs ")+(value?L"on":L"off"));
             RenderMenu();
             // Turned on, checking catches up at once when the last check is a day old.
@@ -1042,6 +1127,8 @@ public:
                 gesture_.Cancel();Hide(false,HideStyle::Commit);
                 Log(updater_->Install()?L"Update install started":L"Update install not started");
             }break;
+        case MenuAction::GetCertificate:
+            gesture_.Cancel();Hide(false,HideStyle::Commit);LaunchTarget({L"Latest release",TargetKind::Shell,kLatestReleaseUrl,L"",L""});break;
         // A parked app goes back as it was saved, without the local-target check a preset needs.
         case MenuAction::Restore:
             if(items_.size()<kMaxApps) {
@@ -1069,24 +1156,31 @@ public:
         }
     }
     void OpenEditor(int index,const AppTarget* preset=nullptr) {
-        gesture_.Cancel();Hide(false);FinishHide();editorOpen_=true;
+        // Set first: FinishHide hands a waiting update to Windows unless an editor is open.
+        editorOpen_=true;gesture_.Cancel();Hide(false);FinishHide();
         if(preset)ShowPresetTargetEditor(window,*preset);else ShowTargetEditor(window,index);
-        // An editor that could not open posts no close message; never leave the Copilot key blocked.
-        if(!OsdOpen()) {editorOpen_=false;Log(L"Editor did not open");}
+        // An editor that could not open posts no close message; never leave the Copilot key blocked. It
+        // may have read a list the reel could not read before, so the reel takes that list too.
+        if(!OsdOpen()) {
+            editorOpen_=false;std::wstring error;
+            if(auto apps=LoadTargets(error);error.empty())items_=std::move(apps);
+            Log(L"Editor did not open");
+        }
     }
     void EditorClosed() {
         editorOpen_=false;if(quitting_)return;
         std::wstring error;items_=LoadTargets(error);
         Start(true,anchor_,MenuPage::Manage);
     }
-    void Cancel() {
+    void Cancel(const wchar_t* reason=nullptr) {
         if(!gesture_.Active())return;
-        gesture_.Cancel();Hide();Log(L"Canceled");
+        gesture_.Cancel();Hide();Log(std::wstring(L"Canceled")+(reason?std::wstring(L": ")+reason:L""));
     }
     // Commit holds the chosen item for one beat (launch, appearance); everything else cancels.
     void Hide(bool restoreFocus=true,HideStyle style=HideStyle::Cancel) {
         EndDrag(DragEnd::Cancel);
-        KillTimer(window,kIdleTimer);KillTimer(window,kKeyPollTimer);RegisterRawInput(false);input_.Closed();pageShown_=false;
+        KillTimer(window,kIdleTimer);KillTimer(window,kKeyPollTimer);KillTimer(window,kFocusTimer);
+        RegisterRawInput(false);input_.Closed();pageShown_=false;
         if(restoreFocus && GetForegroundWindow()==window && IsWindow(previousForeground_))SetForegroundWindow(previousForeground_);
         SetWindowLongPtrW(window,GWL_EXSTYLE,GetWindowLongPtrW(window,GWL_EXSTYLE)|WS_EX_NOACTIVATE);
         const unsigned duration=renderer_->BeginHide(style);closing_=true;
@@ -1103,7 +1197,7 @@ public:
         const auto preferences=CurrentUpdatePreferences();
         const auto update=updater_?updater_->Snapshot():UpdateSnapshot{UpdateStage::Unavailable};
         return {updater_?updater_->CurrentVersion():L"",preferences.autoCheck,preferences.autoInstall,update.stage,
-            update.offer?VersionText(update.offer->version):L""};
+            update.offer?VersionText(update.offer->version):L"",update.offer && !CertificateInstalled(update.offer->signer)};
     }
     // The first check waits two minutes after a start, so sign-in stays quick; then an hourly tick
     // checks once a day while checking is on. A test instance checks by itself only on its own delay.
@@ -1133,6 +1227,7 @@ public:
             Log(L"Update: "+std::wstring(update.stage==UpdateStage::Checking?L"checking":update.stage==UpdateStage::Current?L"up to date":
                 update.stage==UpdateStage::Available?L"available ":update.stage==UpdateStage::Installing?L"installing ":
                 update.stage==UpdateStage::Failed?L"failed ":L"idle")+(update.offer?VersionText(update.offer->version):L"")+
+                (update.stage==UpdateStage::Available && update.offer && !CertificateInstalled(update.offer->signer)?L"; its certificate is missing":L"")+
                 (update.error.empty()?L"":L"; "+update.error));
         shownUpdate_=update.stage;
         // Any new time is saved, also one before a saved time from a clock that ran ahead.
@@ -1151,11 +1246,19 @@ public:
         if(updater_->Prepared()) {Log(updater_->Commit()?L"Update handed to Windows":L"Update not handed to Windows");return;}
         if(!CurrentUpdatePreferences().autoInstall)return;
         const auto update=updater_->Snapshot();
-        if(update.stage!=UpdateStage::Available || !update.offer)return;
+        // Without its certificate the update waits for the user; the next hourly tick looks again.
+        if(update.stage!=UpdateStage::Available || !update.offer || !CertificateInstalled(update.offer->signer))return;
         const auto version=VersionText(update.offer->version);
         if(autoInstalled_==version)return;
         autoInstalled_=version;
         Log(updater_->Install()?L"Update install started automatically: "+version:L"Update install not started");
+    }
+    // What the user or an installer changed in the environment reaches the apps the reel starts, as it
+    // reaches those Explorer starts.
+    void EnvironmentChanged() {
+        std::wstring names;
+        for(const auto& name:RefreshEnvironment())names+=(names.empty()?L"":L", ")+name;
+        if(!names.empty())Log(L"Environment updated: "+names);
     }
     void RefreshAppearance() {
         if(!appearance_ || !renderer_)return;
@@ -1173,31 +1276,21 @@ public:
         const bool firstRun=GetFileAttributesW(ConfigPath().c_str())==INVALID_FILE_ATTRIBUTES;
         std::wstring error;items_=LoadTargets(error);
         std::wstring parkedError;parked_=LoadParked(parkedError);
-        parkedUnread_=!parkedError.empty();
-        if(parkedUnread_)Log(parkedError);
-        // Seeding a first profile and migrating a website default need the catalog now.
-        if(error.empty() && presets_.empty() && (firstRun ||
-            std::any_of(items_.begin(),items_.end(),[](const AppTarget& item){return !IsLocalApplication(item);})))
+        if(!parkedError.empty())Log(parkedError);
+        // A first profile starts with the agents found on this PC, so it needs the catalog now.
+        if(firstRun && error.empty()) {
             presets_=AgentPresets();
-        if(error.empty()) {
-            auto candidate=items_;
-            bool changed=false;
-            if(firstRun) {
-                candidate.clear();
-                for(const auto& preset:presets_)if(IsVerifiedLocalApplication(preset) && candidate.size()<6)candidate.push_back(preset);
-                candidate.insert(candidate.end(),items_.begin(),items_.end());
-                changed=candidate.size()!=items_.size();
-            } else {
-                for(auto& item:candidate)if(!IsLocalApplication(item)) {
-                    if(auto replacement=LocalReplacement(item,presets_);replacement && IsVerifiedLocalApplication(*replacement)) {item=*replacement;changed=true;}
-                }
-            }
-            if(changed && PersistLocalTargets(candidate))Log(L"Local application profiles saved; previous configuration backed up");
+            std::vector<AppTarget> candidate;
+            for(const auto& preset:presets_)if(IsVerifiedLocalApplication(preset) && candidate.size()<kSeededAgents)candidate.push_back(preset);
+            // Notepad and Windows Settings fill up a short reel only, so Add app always has a free place.
+            const bool agents=!candidate.empty();
+            if(candidate.size()<kSeededAgents)candidate.insert(candidate.end(),items_.begin(),items_.end());
+            if(agents && PersistLocalTargets(candidate))Log(L"First profile saved");
         }
         // Shell icon extraction can take hundreds of milliseconds. Doing it here keeps
         // the first hold from blocking input while the reel opens.
         auto artwork=items_;artwork.insert(artwork.end(),presets_.begin(),presets_.end());
-        PrepareArtwork(artwork,static_cast<float>(ReelDpi(GetDpiForSystem())));
+        PrepareArtwork(artwork,static_cast<float>(ExpectedReelDpi()));
         if(gesture_.Active())Navigate(page_);else RenderMenu();
         if(!error.empty()) {
             Log(L"Configuration validation failed; original file preserved, fallback targets loaded.");
@@ -1216,26 +1309,35 @@ public:
         // The user's keystrokes and mouse are never sunk by a test instance.
         if(CurrentTestInput().active) {if(enable)Log(L"Raw Input skipped: test input seam");return;}
         RAWINPUTDEVICE devices[2]{};
-        // Keyboard raw input only supplies Escape in this app's visible gesture. No key logging.
+        // Keyboard raw input only supplies Escape while the reel is open. No key logging.
         for(int i=0;i<2;++i) { devices[i].usUsagePage=1;devices[i].usUsage=i==0?2:6;devices[i].dwFlags=enable?RIDEV_INPUTSINK:RIDEV_REMOVE;devices[i].hwndTarget=enable?window:nullptr; }
         if(!RegisterRawInputDevices(devices,2,sizeof(RAWINPUTDEVICE))) Log(L"Raw Input registration failed");
+        escapeDown_=false;
     }
     void RawInput(HRAWINPUT input) {
+        if(!IsWindowEnabled(window))return;  // a message box of the reel is open
         UINT size=0;
         if(GetRawInputData(input,RID_INPUT,nullptr,&size,sizeof(RAWINPUTHEADER))!=0 || size>65536) return;
         std::vector<BYTE> data(size);
         if(GetRawInputData(input,RID_INPUT,data.data(),&size,sizeof(RAWINPUTHEADER))!=size) return;
         auto raw=reinterpret_cast<const RAWINPUT*>(data.data());
-        if(raw->header.dwType==RIM_TYPEMOUSE) MovePointer();
-        else if(!input_.Persistent() && raw->header.dwType==RIM_TYPEKEYBOARD && raw->data.keyboard.VKey==VK_ESCAPE && !(raw->data.keyboard.Flags&RI_KEY_BREAK)) Cancel();
+        if(raw->header.dwType==RIM_TYPEMOUSE) {
+            MovePointer();
+            if(raw->data.mouse.usButtonFlags&(RI_MOUSE_LEFT_BUTTON_DOWN|RI_MOUSE_RIGHT_BUTTON_DOWN|RI_MOUSE_MIDDLE_BUTTON_DOWN))PressedAnywhere();
+        } else if(raw->header.dwType==RIM_TYPEKEYBOARD && raw->data.keyboard.VKey==VK_ESCAPE) {
+            const bool down=!(raw->data.keyboard.Flags&RI_KEY_BREAK);
+            if(std::exchange(escapeDown_,down) || !down)return;
+            // A menu in front gets Escape as a key message; one that Windows left behind gets it here.
+            if(!input_.Persistent())Cancel();else if(GetForegroundWindow()!=window)Back();
+        }
     }
     // The tray tooltip is the app's name alone, the same in every language.
     // NOTIFYICON_VERSION_4 suppresses the standard tooltip unless NIF_SHOWTIP is set.
     // Windows keeps a tray icon's "show on the taskbar" choice per executable path, and every
     // package version runs from its own folder. A GUID-identified icon keeps one key and only
-    // moves its path on an update, signed executable or not (docs/validation.md). Should Windows
+    // moves its path on an update, signed executable or not. Should Windows
     // refuse the GUID, the icon goes by the window and uID, so it always shows. Only the default
-    // instance carries the GUID: a smoke or test instance's icon goes by its window from the start,
+    // instance carries the GUID: a test instance's icon goes by its window from the start,
     // so neither its add nor its stale-icon delete can reach the installed reel's icon.
     static constexpr GUID kTrayGuid{0x55f5d570,0x3345,0x477e,{0x89,0xfc,0xbc,0x7a,0x2e,0x77,0x31,0x33}};
     NOTIFYICONDATAW TrayData(UINT flags) const {
@@ -1260,7 +1362,7 @@ public:
             Log(trayGuid_?L"Tray icon added by its GUID":L"Tray icon added by its window and uID");
             return true;
         };
-        trayGuid_=!smoke && !CurrentTestInput().active;
+        trayGuid_=!CurrentTestInput().active;
         if(add())return;
         // An icon this window added before (a lost TaskbarCreated race) blocks a second add.
         auto stale=TrayData(0);Shell_NotifyIconW(NIM_DELETE,&stale);
@@ -1296,7 +1398,7 @@ public:
     // From the tray menu or the hub's Tray icon tile, which shows the choice and stays selected.
     void ToggleTrayIcon() {
         const bool monochrome=!CurrentTrayMonochrome();
-        if(!SaveTrayMonochrome(monochrome)) {Log(L"Tray icon preference save failed");return;}
+        if(!SaveTrayMonochrome(monochrome)) {SaveFailed(L"Tray icon preference");return;}
         SetTrayMonochrome(monochrome);UpdateTrayIcon();
         if(gesture_.Active())RenderMenu();
         Log(monochrome?L"Tray icon: monochrome":L"Tray icon: color");
@@ -1318,11 +1420,21 @@ public:
             {kCommandExit,Tr(L"Exit",L"退出",L"終了"),vi::kGlyphTrayExit}}};
     }
     void TrayMenu(POINT anchor) {
+        // This window owns the menu: hiding it while the menu is open would hand the foreground on and close it.
+        if(gesture_.Active()) {gesture_.Cancel();Hide(false);}
+        if(closing_)FinishHide();
         const auto items=TrayMenuItems();
         const UINT choice=ShowTrayMenu(window,anchor,currentAppearance_,TaskbarLight(),items);
         if(choice) PostMessageW(window,WM_COMMAND,choice,0);
     }
-    void SaveDiagnostics() {
+    // From the tray menu Explorer opens with the file selected, because a file nobody finds helps
+    // nobody. run.log lies beside it.
+    void ShowDiagnostics() {
+        if(const auto path=SaveDiagnostics();!path.empty())
+            LaunchTarget({L"Diagnostics",TargetKind::Shell,L"explorer.exe",L"/select,\""+path+L"\"",L""});
+    }
+    // Returns the file, or nothing when it could not be written.
+    std::wstring SaveDiagnostics() {
         std::wostringstream text;
         const auto& visual=CurrentVisualOverride();
         std::wstring names,art;
@@ -1378,18 +1490,11 @@ public:
         const auto bytes=winrt::to_string(text.str());
         const auto path=DataDirectory()+L"\\diagnostics.txt";
         HANDLE file=CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
-        if(file!=INVALID_HANDLE_VALUE) {DWORD written=0;WriteFile(file,bytes.data(),static_cast<DWORD>(bytes.size()),&written,nullptr);CloseHandle(file);}
-        Log(L"Diagnostics written");
-    }
-    void BeginSmoke() {
-        smokeStep_=0;Start(true,CursorPosition());SetTimer(window,kSmokeTimer,1000,nullptr);
-    }
-    void SmokeStep() {
-        ++smokeStep_;
-        if(smokeStep_==1) {gesture_.Select(1,static_cast<unsigned>(items_.size()));renderer_->SetSelection(1);SaveDiagnostics();}
-        if(smokeStep_==2) {auto a=currentAppearance_;a.transparency=false;renderer_->SetAppearance(a);}
-        if(smokeStep_==3) {RefreshAppearance();}
-        if(smokeStep_==4) {Cancel();SaveDiagnostics();KillTimer(window,kSmokeTimer);Log(L"Smoke test completed");DestroyWindow(window);}
+        DWORD written=0;
+        const bool saved=file!=INVALID_HANDLE_VALUE && WriteFile(file,bytes.data(),static_cast<DWORD>(bytes.size()),&written,nullptr);
+        if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);
+        Log(saved?L"Diagnostics written":L"Diagnostics could not be written");
+        return saved?path:std::wstring();
     }
     bool IsPreview() const {return input_.Persistent();}
     // Discovery walks the Start menu, the Uninstall keys and install folders off the UI thread.
@@ -1421,7 +1526,7 @@ public:
         // Shell icon extraction can take hundreds of milliseconds; it waits until the reel is idle
         // unless the Add page needs the new entries now.
         if(gesture_.Active() && page_!=MenuPage::Presets)artworkPending_=true;
-        else PrepareArtwork(presets_,static_cast<float>(ReelDpi(GetDpiForSystem())));
+        else PrepareArtwork(presets_,static_cast<float>(ExpectedReelDpi()));
         if(gesture_.Active() && page_==MenuPage::Presets) {
             // Entries moved under the selection: clear it until the cursor moves again.
             UpdateAddCatalog();gesture_.Select(-1,static_cast<unsigned>(menu_.size()));
@@ -1431,7 +1536,7 @@ public:
     }
     void FlushArtwork() {
         if(!artworkPending_)return;
-        artworkPending_=false;PrepareArtwork(presets_,static_cast<float>(ReelDpi(GetDpiForSystem())));
+        artworkPending_=false;PrepareArtwork(presets_,static_cast<float>(ExpectedReelDpi()));
     }
     void UpdateAddCatalog() {addCatalog_=AddCatalog(items_,parked_,presets_,InstalledIdentity,&addParked_,&addInstalled_);}
     bool Ready() const {return ready_;}
@@ -1466,8 +1571,6 @@ private:
     // parked_: apps taken out of the reel, with their settings (parked.ini).
     std::vector<AppTarget> items_,parked_,presets_,addCatalog_;
     size_t addParked_=0,addInstalled_=0;
-    // parked.ini exists but could not be read: it is backed up before it is first rewritten.
-    bool parkedUnread_=false;
     Drag drag_;
     // The previous slot of each item for the next Reflow page, or empty to match tiles by app.
     std::vector<int> reflowFrom_;
@@ -1492,6 +1595,10 @@ private:
     POINT anchor_{},pageCursor_{},lastPointer_{};
     // observed_: lastPointer_ is valid; moved_: the cursor left the slop around pageCursor_.
     bool observed_=false,moved_=true;
+    MenuDismissal dismissal_;
+    KeyWatch keyWatch_;
+    bool starting_=false;
+    bool escapeDown_=false;           // Raw Input repeats a held key without saying so
     unsigned pressGeneration_=~0u;
     double centerX_=0,centerY_=0;
     UINT dpi_=96;
@@ -1499,7 +1606,6 @@ private:
     bool trayGuid_=false;  // the tray icon goes by kTrayGuid
     TrayIconStyle trayIconStyle_{};
     bool hotkey_=false,ready_=false;
-    int smokeStep_=0;
     std::unique_ptr<Updater> updater_;
     UpdateStage shownUpdate_=UpdateStage::Idle;
     std::wstring autoInstalled_;
@@ -1541,7 +1647,10 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd,UINT message,WPARAM wParam,LPARAM lPa
             return self->QueueCommand(event);
         }
         case WM_APP+20:self->DispatchQueued();return 0;
-        case kAppearanceMessage:case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:self->RefreshAppearance();return 0;
+        case WM_SETTINGCHANGE:
+            if(lParam && std::wstring_view(reinterpret_cast<const wchar_t*>(lParam))==L"Environment") {self->EnvironmentChanged();return 0;}
+            [[fallthrough]];
+        case kAppearanceMessage:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:self->RefreshAppearance();return 0;
         case kConfigChangedMessage:self->Reload();return 0;
         case kTargetEditorClosedMessage:self->EditorClosed();return 0;
         case kLanguageChangedMessage:self->LanguageChanged();return 0;
@@ -1565,6 +1674,7 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd,UINT message,WPARAM wParam,LPARAM lPa
         case WM_ACTIVATE:
             if(LOWORD(wParam)!=WA_INACTIVE && !IsWindowVisible(hwnd))Log(L"Activated while hidden");
             break;
+        case WM_ACTIVATEAPP:if(!wParam)self->FocusLost();return 0;
         case WM_RBUTTONUP:self->Back();return 0;
         case WM_KEYDOWN:if(!(lParam&(1LL<<30)))self->KeyDown(wParam);return 0;
         case WM_MOUSEACTIVATE:return self->IsPreview()?MA_ACTIVATE:MA_NOACTIVATE;
@@ -1574,27 +1684,31 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd,UINT message,WPARAM wParam,LPARAM lPa
         case WM_HOTKEY:if(wParam==1)self->CommandReceived(Command::Preview);return 0;
         case kTrayMessage:
             if(LOWORD(lParam)==WM_CONTEXTMENU) self->TrayMenu({GET_X_LPARAM(wParam),GET_Y_LPARAM(wParam)});
-            else if(LOWORD(lParam)==NIN_SELECT || LOWORD(lParam)==NIN_KEYSELECT)self->CommandReceived(Command::Preview);
+            else if((LOWORD(lParam)==NIN_SELECT || LOWORD(lParam)==NIN_KEYSELECT) && !self->JustDismissed())self->CommandReceived(Command::Preview);
             return 0;
         case WM_COMMAND:
             switch(LOWORD(wParam)) {
             case kCommandPreview:self->CommandReceived(Command::Preview);break;
             case kCommandSettings:self->CommandReceived(Command::Settings);break;
-            case kCommandDiagnostics:self->CommandReceived(Command::Diagnostics);break;
+            case kCommandDiagnostics:self->ShowDiagnostics();break;
             case kCommandExit:self->CommandReceived(Command::Quit);break;
             case kCommandTrayIcon:self->ToggleTrayIcon();break;
             }return 0;
         case WM_TIMER:
-            if(wParam==kSmokeTimer)self->SmokeStep();
-            else if(wParam==kIdleTimer)self->Cancel();
+            if(wParam==kIdleTimer)self->Cancel(L"no input for a minute");
             else if(wParam==kCloseTimer)self->FinishHide();
             else if(wParam==kKeyPollTimer)self->PollCopilotKey();
             else if(wParam==kUpdateTimer)self->UpdateTick();
+            else if(wParam==kFocusTimer)self->CheckFocus();
+            else if(wParam==kFrontTimer)self->LogFront();
             return 0;
         case WM_DPICHANGED:self->DpiChanged(HIWORD(wParam));self->UpdateTrayIcon();return 0;
-        case WM_WTSSESSION_CHANGE:if(wParam==WTS_SESSION_LOCK || wParam==WTS_CONSOLE_DISCONNECT || wParam==WTS_REMOTE_DISCONNECT)self->Cancel();return 0;
-        case WM_DISPLAYCHANGE:self->Cancel();self->UpdateTrayIcon();return 0;
-        case WM_POWERBROADCAST:self->Cancel();return 0;
+        case WM_WTSSESSION_CHANGE:
+            if(wParam==WTS_SESSION_LOCK || wParam==WTS_CONSOLE_DISCONNECT || wParam==WTS_REMOTE_DISCONNECT)self->Cancel(L"the session was locked or left");
+            return 0;
+        case WM_DISPLAYCHANGE:self->Cancel(L"the display changed");self->UpdateTrayIcon();return 0;
+        // The charger or the battery level is no reason to close a menu; sleep and waking are.
+        case WM_POWERBROADCAST:if(wParam!=PBT_APMPOWERSTATUSCHANGE)self->Cancel(L"sleep or waking");return TRUE;
         case WM_ERASEBKGND:return 1;
         case WM_PAINT:{PAINTSTRUCT ps{};BeginPaint(hwnd,&ps);EndPaint(hwnd,&ps);return 0;}
         case WM_CLOSE:self->Cancel();return 0;
@@ -1637,7 +1751,6 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         LoadLanguage();LoadReelSize();LoadTrayMonochrome();LoadUpdatePreferences();
         INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_STANDARD_CLASSES};InitCommonControlsEx(&controls);
         if(command==Command::Invalid) {MessageBoxW(nullptr,Tr(L"Usage: CopilotReel.exe [--settings | --preview | --background | --diagnostics | --update-check | --update-install | --quit]",L"用法：CopilotReel.exe [--settings | --preview | --background | --diagnostics | --update-check | --update-install | --quit]",L"使い方: CopilotReel.exe [--settings | --preview | --background | --diagnostics | --update-check | --update-install | --quit]"),kAppName,MB_OK|MB_ICONINFORMATION);return 2;}
-        const bool smoke=command==Command::SmokeTest;
         const auto& test=CurrentTestInput();
         // A misconfigured test run must never fall into the user's own instance. It logs only
         // into a valid isolated data directory, never into the user's own run.log.
@@ -1648,9 +1761,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             return 9;
         }
         // The title always matches the namespace suffix, so a client finds only its own instance.
-        const std::wstring title=test.active?L"Copilot Reel Test "+test.runId+(smoke?L" Smoke":L""):
-            smoke?L"Copilot Reel Smoke":std::wstring(kAppName);
-        const std::wstring suffix=UserSuffix()+(smoke?L".Smoke":L"")+TestInstanceSuffix();
+        const std::wstring title=test.active?L"Copilot Reel Test "+test.runId:std::wstring(kAppName);
+        const std::wstring suffix=UserSuffix()+TestInstanceSuffix();
         const std::wstring mutexName=L"Local\\CopilotReel.Instance."+suffix,readyName=L"Local\\CopilotReel.Ready."+suffix;
         HANDLE mutex=CreateMutexW(nullptr,FALSE,mutexName.c_str());
         const bool exists=GetLastError()==ERROR_ALREADY_EXISTS;
@@ -1661,9 +1773,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
             // arguments), or a deliberate start from Start or Explorer. Only the last asks for a
             // preview. Both reach the app as the same activation of the same AUMID, and the
             // provider cannot be moved to a hidden entry (the Settings key picker drops it), so a
-            // deliberate start is recognized while the reel is resident, or when Start or search still
-            // had the foreground; otherwise a cold start without a held key is
+            // deliberate start is recognized while the reel is resident, or when Start, search or App
+            // Installer still had the foreground; otherwise a cold start without a held key is
             // taken as the key's tap. An unpackaged build cannot receive the Shell's fallback.
+            // Before the first start nobody has chosen what a tap opens, so a start without a profile
+            // shows the reel, unless the Shell's own window tells that the key was pressed.
             using winrt::Windows::ApplicationModel::Activation::ActivationKind;
             bool known=false;const auto kind=ActivatedKind(known);
             const bool startup=known && kind==ActivationKind::StartupTask;
@@ -1673,8 +1787,9 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
                 residentReady=WaitForSingleObject(probe,0)==WAIT_OBJECT_0;CloseHandle(probe);
             }
             const bool fromShell=ShellLauncherWindow(foreground);
+            const bool first=!exists && !KeyPressWindow(foreground) && GetFileAttributesW(ConfigPath().c_str())==INVALID_FILE_ATTRIBUTES;
             initialEvent.command=startup?Command::Background:keyHeld?Command::KeyHold:
-                residentReady || fromShell || !known?Command::Preview:Command::Tap;
+                residentReady || fromShell || first || !known?Command::Preview:Command::Tap;
             const std::wstring kindName=!known?L"none":kind==ActivationKind::Launch?L"Launch":startup?L"StartupTask":
                 kind==ActivationKind::Protocol?L"Protocol":std::to_wstring(static_cast<int>(kind));
             Log(L"Started without arguments; activation="+kindName+L"; parent="+ParentImage()+L"; resident="+(residentReady?L"ready":exists?L"starting":L"no")+
@@ -1707,14 +1822,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int) {
         for(const auto& name:InheritSessionEnvironment())Log(L"Session environment: "+name+L" from the session, as Explorer passes it");
         WNDCLASSEXW cls{sizeof(cls)};cls.lpfnWndProc=WindowProcedure;cls.hInstance=instance;cls.lpszClassName=kWindowClass;cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         cls.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassExW(&cls);
-        Controller controller(smoke);
+        Controller controller;
         // Topmost from creation: SetWindowPos(HWND_TOPMOST) is silently ignored for a process without
         // foreground rights, which is how the startup task and an activation in the background start
         // the reel, and a hidden reel would then open beneath a maximized window.
         HWND hwnd=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOREDIRECTIONBITMAP|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,kWindowClass,title.c_str(),WS_POPUP,0,0,384,384,nullptr,nullptr,instance,&controller);
         if(!hwnd || !controller.Initialize()) {if(hwnd)DestroyWindow(hwnd);if(ready)CloseHandle(ready);CloseHandle(mutex);return 5;}
         if(ready)SetEvent(ready);
-        controller.CommandReceived(initialEvent);
+        controller.StartWith(initialEvent);
         MSG message{};int status;
         while((status=GetMessageW(&message,nullptr,0,0))>0) {
             HWND active=GetActiveWindow();

@@ -44,7 +44,7 @@ An explicitly enabled pointer-recentering option can be evaluated later. Relativ
 
 ## Required validation before implementation approval
 
-These checks were written for the center-entry guard. Since 0.3.11 the items about crossing and entering the center no longer apply; the release-before-moving and edge items still do, and seam group `a` covers them.
+These checks were written for the center-entry guard. Since 0.3.11 the items about crossing and entering the center no longer apply; the release-before-moving and edge items still do, and the flow `hold` covers them (`docs/testing.md`).
 
 - Release immediately after opening: no launch, including when the pointer begins over a displaced item.
 - Cross an item while approaching the center: no premature highlight or activation.

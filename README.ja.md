@@ -44,14 +44,14 @@
 <p align="center"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/readme/demo-drag-dark-ja.png"><source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/demo-drag-light-ja.png"><source media="(prefers-color-scheme: dark)" srcset="docs/readme/demo-drag-dark-ja.gif"><img src="docs/readme/demo-drag-light-ja.gif" width="360" alt="Gemini を二つ先へ動かし、メモ帳を中央の赤いごみ箱に落とす様子"></picture></p>
 
 <h3 align="center">更新は向こうから</h3>
-<p align="center">「バージョン情報」が一日に一度 GitHub に問い合わせます。新しい版が出ると小さな点が付き、「インストール」を選ぶとリールが自動で再起動します。</p>
+<p align="center">「バージョン情報」が一日に一度 GitHub に問い合わせます。新しい版が出ると小さな点が付き、「更新」を選ぶとリールが自動で再起動します。</p>
 <p align="center"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/readme/demo-about-dark-ja.png"><source media="(prefers-reduced-motion: reduce)" srcset="docs/readme/demo-about-light-ja.png"><source media="(prefers-color-scheme: dark)" srcset="docs/readme/demo-about-dark-ja.gif"><img src="docs/readme/demo-about-light-ja.gif" width="360" alt="バージョン情報：切り替えをオンにしてオフに戻し、更新を確認して新しい版が提示される様子"></picture></p>
 
 <br>
 
 <h2 align="center">Windows の一部のように</h2>
 
-<p align="center">ダーク モードとライト モード、アクセント カラー、透明効果、コントラスト テーマ。すべて Windows の設定に従い、サインイン時に静かに起動し、キーボードの入力先を奪いません。通知領域のアイコンは、タスク バーに合わせた単色のマークにもできます。+ の「トレイ アイコン」を選ぶか、アイコンを右クリックして「モノクロ アイコン」をオンにします。</p>
+<p align="center">ダーク モードとライト モード、アクセント カラー、透明効果、コントラスト テーマ。すべて Windows の設定に従い、サインイン時に静かに起動し、キーを押したまま開いてもキーボードの入力先を奪いません。通知領域のアイコンは、タスク バーに合わせた単色のマークにもできます。+ の「トレイ アイコン」を選ぶか、アイコンを右クリックして「モノクロ アイコン」をオンにします。</p>
 
 <br>
 
@@ -71,10 +71,10 @@
 4. **キーを割り当てる**：**設定 › 個人用設定 › テキスト入力**の**キーボードの Copilot キーをカスタマイズする**で、**Copilot Reel** を選びます。
 
 > [!TIP]
-> 証明書の信頼は PC ごとに一度だけです。以降の新しい版は **+ › バージョン情報** からインストールできます。
+> 以降の新しい版は **+ › バージョン情報** からインストールできます。証明書の信頼は一度だけです。新しい版で証明書が変わったときは、バージョン情報に**証明書を入手**と表示されます。最新版のページからダウンロードし、手順 2 をもう一度行ってください。
 
 > [!NOTE]
-> S モードの Windows は Microsoft Store のアプリしかインストールできないため、Copilot Reel はインストールできません。
+> S モードの Windows は Microsoft Store のアプリしかインストールできないため、Copilot Reel はインストールできません。スマート アプリ コントロール（**Windows セキュリティ › アプリとブラウザー コントロール**）も、証明書がこのプロジェクト独自のものであるため、ブロックすることがあります。
 
 ## よくある質問
 
@@ -114,7 +114,7 @@
 <b>設定 › アプリ › インストールされているアプリ</b> で Copilot Reel をアンインストールし、管理者として実行した PowerShell で証明書を削除します。
 
 ```powershell
-Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Thumbprint -eq '061ED5990CEBC4F2D7C252ABE3EFE7EB99D6239F' | Remove-Item
+Get-ChildItem Cert:\LocalMachine\TrustedPeople | Where-Object Subject -eq 'CN=CopilotReel Development' | Remove-Item
 ```
 </details>
 

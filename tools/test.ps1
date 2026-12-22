@@ -1,17 +1,15 @@
 ﻿param(
-    # unit: check that the version copies agree, build Release x64, run the unit tests and, when the
-    # package is installed, the settings check inside it. smoke:
-    # unit, then the seam preflight and the main-menu and hub groups. regression: unit, every seam
-    # group and the still comparison.
-    # installed: no build; only check that the installed package runs build\Release\CopilotReel.exe.
-    [ValidateSet('unit','smoke','regression','installed')][string]$Tier = 'regression',
+    # unit, for every change: the version copies agree, Release x64 builds and the unit tests pass.
+    # regression, before a release: unit, the six flows through a running reel and the eight pictures.
+    # installed, after an installation: the installed package runs build\Release\CopilotReel.exe; builds nothing.
+    [ValidateSet('unit','regression','installed')][string]$Tier = 'regression',
     # Also check, after the tier's build and tests, that the installed package runs that executable.
     [switch]$Installed
 )
-# The one entry point for unit, smoke and regression tests. Every step writes its own log under
-# artifacts\qa\test-<stamp>\, the run ends with one summary.json, and the exit status is 1 when a
-# step failed. Nothing here moves the pointer, sends input, takes the foreground or quits the
-# installed reel: the seam steps drive separate unpackaged test instances (docs/testing-plan.md).
+# The one entry point for the tests; docs/testing.md says what each level is for. Every step writes its
+# own log under artifacts\qa\test-<stamp>\, the run ends with one summary.json, and the exit status is 1
+# when a step failed. Nothing here moves the pointer, sends input, takes the foreground or quits the
+# installed reel.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -29,7 +27,7 @@ function Invoke-Step([string]$Name, [string]$CommandLine) {
     finally { Pop-Location }
     $seconds = [math]::Round(((Get-Date) - $started).TotalSeconds, 1)
     $text = if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Raw -Encoding UTF8 } else { '' }
-    # The seam and capture runners end with a JSON line that names their own evidence.
+    # The flows and the pictures end with a JSON line that names their own evidence.
     $report = $null
     foreach ($line in @($text -split "`r?`n" | Where-Object { $_ -match '^\{.*"passed"' })) { $report = $line }
     $step = [ordered]@{ name = $Name; passed = $status -eq 0; exitCode = $status; seconds = $seconds; log = $log }
@@ -78,17 +76,16 @@ function Test-InstalledCopy {
     if (-not $okay) { $lines | ForEach-Object { Write-Host "  $_" } }
 }
 
-# Windows redirects %LOCALAPPDATA% only inside the package, which the seam's unpackaged instances never
-# are. settings_tests.exe --packaged runs in the installed package's context and writes its report when
-# it ends (Invoke-CommandInDesktopPackage does not wait); it never opens the reel's own files. Skipped
-# when the package is not installed.
+# Windows redirects %LOCALAPPDATA% only inside the package. unit_tests.exe --packaged runs in the installed
+# package's context, checks where the reel would keep its files and writes its report when it ends
+# (Invoke-CommandInDesktopPackage does not wait). Skipped when the package is not installed.
 function Test-PackagedSettings {
     $package = Get-AppxPackage -Name 'CopilotReel.Desktop' | Select-Object -First 1
     if (-not $package) { Write-Host '[packaged] skipped: Copilot Reel is not installed'; return }
     $log = Join-Path $evidence 'packaged.log'
     $started = Get-Date
     Invoke-CommandInDesktopPackage -PackageFamilyName $package.PackageFamilyName -AppId 'App' `
-        -Command (Join-Path $root 'build\Release\settings_tests.exe') -Args "--packaged `"$log`""
+        -Command (Join-Path $root 'build\Release\unit_tests.exe') -Args "--packaged `"$log`""
     while (-not (Test-Path -LiteralPath $log) -and ((Get-Date) - $started).TotalSeconds -lt 30) { Start-Sleep -Milliseconds 200 }
     if (-not (Test-Path -LiteralPath $log)) { 'No report within 30 s.' | Set-Content -LiteralPath $log -Encoding UTF8 }
     $text = (Get-Content -LiteralPath $log -Raw -Encoding UTF8).Trim()
@@ -107,11 +104,9 @@ if ($Tier -eq 'installed') {
     $built = Invoke-Step 'unit' 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\build.ps1 -Configuration Release -Architecture x64'
     if ($built) {
         Test-PackagedSettings
-        if ($Tier -eq 'smoke') {
-            Invoke-Step 'seam' "$python python tests\run-reel-seam.py --groups a,hub" | Out-Null
-        } elseif ($Tier -eq 'regression') {
-            Invoke-Step 'seam' "$python python tests\run-reel-seam.py" | Out-Null
-            Invoke-Step 'stills' "$python --with pillow python tools\capture-seam.py" | Out-Null
+        if ($Tier -eq 'regression') {
+            Invoke-Step 'flows' "$python python tests\run-reel-seam.py" | Out-Null
+            Invoke-Step 'pictures' "$python --with pillow python tools\capture-seam.py" | Out-Null
         }
         if ($Installed) { Test-InstalledCopy }
     }

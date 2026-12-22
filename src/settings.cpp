@@ -3,6 +3,7 @@
 
 #include <shlobj.h>
 #include <algorithm>
+#include <atomic>
 #include <cwctype>
 #include <filesystem>
 #include <map>
@@ -80,8 +81,41 @@ struct FileFormat { const wchar_t* header; const wchar_t* comment; std::size_t m
 constexpr FileFormat kReelFormat{L"CopilotReel", L"Copilot Reel configuration", 1, kMaxApps, kMaxConfigBytes};
 constexpr FileFormat kParkedFormat{L"CopilotReelParked", L"Copilot Reel apps taken out of the reel; Add offers them first",
     0, kMaxParked, 4 * kMaxConfigBytes};
+// Whether the last read of each list failed. LoadTargets and LoadParked record it.
+std::atomic<bool> targetsUnread{false}, parkedUnread{false};
+struct RecordUnread {
+    std::atomic<bool>& unread;
+    const std::wstring& error;
+    ~RecordUnread() { unread = !error.empty(); }
+};
+// A list that exists but could not be read, damaged or held open by another program at that moment, is
+// copied beside the new one before it is replaced; `kept` names the copy. Without it nothing is saved.
+bool KeepUnread(const std::wstring& path, bool unread, std::wstring& kept, std::wstring& error) {
+    if (!unread || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return true;
+    FILETIME now{};
+    GetSystemTimeAsFileTime(&now);
+    const auto copy = path + L".unreadable." +
+        std::to_wstring(static_cast<unsigned long long>(now.dwHighDateTime) << 32 | now.dwLowDateTime) + L".bak";
+    if (CopyFileW(path.c_str(), copy.c_str(), TRUE)) { kept = copy; return true; }
+    const DWORD code = GetLastError();
+    error = path.substr(path.find_last_of(L"\\/") + 1) + Tr(L" could not be read and cannot be backed up now, so nothing was saved: ",
+        L" 之前无法读取，现在也无法备份，因此没有保存任何更改：", L" を読み取れず、今はバックアップもできないため、保存しませんでした: ") + WinError(code);
+    return false;
+}
 // Validates, then replaces the file atomically through a flushed temporary file.
 bool WriteList(const std::wstring& path, const FileFormat& format, const std::vector<AppTarget>& targets, std::wstring& error);
+bool ReplaceList(const std::wstring& path, const FileFormat& format, std::atomic<bool>& unread,
+                 const std::vector<AppTarget>& targets, std::wstring& error) {
+    std::wstring kept;
+    if (!KeepUnread(path, unread, kept, error)) return false;
+    if (!WriteList(path, format, targets, error)) {
+        // The unread file is still in place, so a copy of it says nothing new.
+        if (!kept.empty()) DeleteFileW(kept.c_str());
+        return false;
+    }
+    unread = false;
+    return true;
+}
 
 bool Validate(const std::vector<AppTarget>& targets, std::wstring& error, const FileFormat& format = kReelFormat) {
     if (targets.size() < format.minimum || targets.size() > format.maximum) {
@@ -211,6 +245,7 @@ std::wstring ConfigPath() {
 
 std::vector<AppTarget> LoadTargets(std::wstring& error) {
     error.clear();
+    const RecordUnread record{targetsUnread, error};
     try {
         const auto path = ConfigPath();
         if (path.empty()) { error = Tr(L"Cannot locate the user configuration directory.", L"无法定位用户配置目录。", L"利用者の構成フォルダーが見つかりません。"); return Defaults(); }
@@ -259,6 +294,7 @@ std::wstring ParkedPath() {
 
 std::vector<AppTarget> LoadParked(std::wstring& error) {
     error.clear();
+    const RecordUnread record{parkedUnread, error};
     std::vector<AppTarget> parked;
     try {
         const auto path = ParkedPath();
@@ -291,11 +327,19 @@ std::vector<AppTarget> LoadParked(std::wstring& error) {
 }
 
 bool SaveParked(const std::vector<AppTarget>& parked, std::wstring& error) {
-    return WriteList(ParkedPath(), kParkedFormat, parked, error);
+    return ReplaceList(ParkedPath(), kParkedFormat, parkedUnread, parked, error);
 }
 
 bool SaveTargets(const std::vector<AppTarget>& targets, std::wstring& error) {
-    return WriteList(ConfigPath(), kReelFormat, targets, error);
+    return ReplaceList(ConfigPath(), kReelFormat, targetsUnread, targets, error);
+}
+
+std::wstring SettingNotSaved() {
+    const auto path = ConfigPath();
+    return std::wstring(Tr(L"This setting could not be saved. Check that the disk has free space and that this folder can be written to:\n\n",
+        L"无法保存此设置。请检查磁盘是否还有空间，以及此文件夹是否可以写入：\n\n",
+        L"この設定を保存できませんでした。ディスクに空き領域があり、次のフォルダーに書き込めることを確認してください:\n\n")) +
+        path.substr(0, path.find_last_of(L"\\/"));
 }
 
 namespace {

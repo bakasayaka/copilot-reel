@@ -1,12 +1,12 @@
 """Record the reel's motion strips through the test seam: opening and selection, drilling into the hub
 and back, and a commit, as Windows Graphics Capture frame sequences of the test instance's window.
 
-    uv run --python 3.14 --with pillow python tools/capture-motion.py [--output output/runtime/v<version>]
+    uv run --python 3.14 --with pillow python tools/capture-motion.py [--output design/vi/evidence/<version>]
 
 Like tools/capture-seam.py, it drives a separate unpackaged test instance through its own channel, with
-the same profiles and its harmless launch probe: it never moves the pointer, sends input or takes the
-foreground, and the installed reel keeps running. Each strip is a sheet in the layout of the 0.3.4
-strips (tools/capture-v034.py), which design/vi/source/pages.py (strip_frame) crops: 8 columns of 240 px
+the same apps and its harmless launch probe: it never moves the pointer, sends input or takes the
+foreground, and the installed reel keeps running. Each strip is a sheet in the layout that
+design/vi/source/pages.py (strip_frame) crops: 8 columns of 240 px
 frames, each above a 24 px time row, below a 40 px header naming the events. Consecutive identical
 frames are dropped, so a strip shows change rather than idle time; times are capture timestamps from the
 start of the sequence. Requires tools/build.ps1 and tools/build-capture-tool.ps1.
@@ -29,7 +29,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
 import reel_seam as seam  # noqa: E402
 
-# tools/capture-seam.py's profiles, slots and capture tool, so the strips show the stills' reel.
+# tools/capture-seam.py's apps and capture tool, so the strips show the same reel as the pictures.
 _spec = importlib.util.spec_from_file_location('capture_seam', ROOT / 'tools' / 'capture-seam.py')
 stills = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(stills)
@@ -40,7 +40,7 @@ BACKGROUND = (32, 32, 32)   # dark, solid, as the 0.3.4 strips
 def sequence(reel, directory, name, duration, actions):
     """Records `duration` ms of frames while `actions` (offset seconds, label, callable) run once capture is ready."""
     frames = directory / ('frames-' + name)
-    capture = subprocess.Popen([str(stills.CAPTURE), str(reel.hwnd), str(frames), '--sequence', str(duration)],
+    capture = subprocess.Popen([str(stills.BUILD / 'capture-window.exe'), str(reel.hwnd), str(frames), '--sequence', str(duration)],
                                creationflags=seam.CREATE_NO_WINDOW)
     seam.wait(lambda: (frames / 'ready.txt').exists(), 'capture readiness')
     began = time.perf_counter()
@@ -85,7 +85,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--output', type=Path, help='where the strips go; default the evidence directory')
     args = parser.parse_args()
-    assert stills.EXE.exists() and stills.PROBE.exists() and stills.CAPTURE.exists(), \
+    assert all((stills.BUILD / file).exists() for file in ('CopilotReel.exe', 'launch_probe.exe', 'capture-window.exe')), \
         'Run tools/build.ps1 and tools/build-capture-tool.ps1 first.'
     evidence = ROOT / 'artifacts' / 'qa' / f'motion-{time.strftime("%Y%m%d-%H%M%S")}-{uuid.uuid4().hex[:6]}'
     evidence.mkdir(parents=True)
@@ -93,19 +93,19 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     data = evidence / 'data'
     data.mkdir()
-    stills.write_profiles(data, {})
+    seam.write_apps(data / 'apps.ini', stills.APPS)
     work = seam.primary_work_area()
     anchor = ((work[0] + work[2]) // 2, (work[1] + work[3]) // 2)
-    reel = seam.Reel(stills.EXE, data, run_id='motion-' + uuid.uuid4().hex[:12], pointer=anchor,
+    reel = seam.Reel(stills.BUILD / 'CopilotReel.exe', data, run_id='motion-' + uuid.uuid4().hex[:12], pointer=anchor,
                      visual='theme=dark;material=solid', extra=stills.UPDATER)
     strips = []
     try:
         reel.start()
         reel.send_command(seam.PREVIEW, anchor)
-        stills.wait_visible(reel, True)
+        seam.wait(reel.visible, 'the reel')
         reel.sync()
-        time.sleep(stills.SETTLE_SECONDS)
-        claude, gemini, probe, plus = (stills.slot(reel, i, 8) for i in (1, 2, 6, 7))
+        time.sleep(1)  # until the opening has come to rest
+        claude, gemini, probe, plus = (reel.sector(i, len(stills.APPS) + 1) for i in (1, 2, 4, 5))
 
         # Close, then open, then the seat appears on Claude and travels to Gemini.
         frames, rows, events = sequence(reel, evidence, 'open-select', 1400, [

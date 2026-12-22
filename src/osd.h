@@ -23,6 +23,8 @@ bool OsdOpen();
 // Tests (tests/editor_tests.cpp): the editor adding `draft` in a window that is never shown,
 // focused or activated, with `installed` standing in for Start's apps. DestroyWindow closes it.
 HWND CreateHiddenEditor(const AppTarget& draft, std::vector<InstalledApp> installed);
+// The same, editing the app at `index` of `reel`. Save replaces it through SaveTargets.
+HWND CreateHiddenAppEditor(std::vector<AppTarget> reel, int index);
 // The same, as Custom app opens it: adding a blank app on Start's list, with `reel` as the
 // reel's apps. Choosing an app there saves the reel through SaveTargets.
 HWND CreateHiddenAddEditor(std::vector<InstalledApp> installed, std::vector<AppTarget> reel);
