@@ -660,8 +660,7 @@ struct OrbitRenderer::Impl {
         } else if (visual.target == kSizeTarget) {
             DrawSizeLabel(context, {h, h}, glyph);
         } else {
-            DrawArtwork(context, visual, tile, ArtworkStyle{static_cast<float>(dpi), darkPlate,
-                appearance.highContrast, glyph, appearance.dark});
+            DrawArtwork(context, visual, tile, ArtworkStyle{static_cast<float>(dpi), darkPlate, glyph, appearance.dark});
             // Plated marks replace the neutral tile, so they carry its hairline themselves.
             if (ClassifyArtwork(visual) == ArtworkClass::Plated) DrawTile(context, size, false);
         }
@@ -732,7 +731,7 @@ struct OrbitRenderer::Impl {
         canvas = MakeCanvas(vi::kBackChevronEm, vi::kBackChevronEm);
         Paint(canvas.surface, [&](ID2D1DeviceContext* context) {
             DrawGlyph(context, Glyph::BackChevron, {canvas.size.x / 2, canvas.size.y / 2}, vi::kBackChevronEm,
-                Color(appearance.secondary), static_cast<float>(dpi));
+                Color(appearance.secondary));
         });
         Place(back, canvas, c);
         // The drag trash: a critical glyph inside a critical ring at the center-zone edge; armed,
@@ -745,12 +744,12 @@ struct OrbitRenderer::Impl {
                 if (armed) {
                     context->FillEllipse(D2D1::Ellipse(tc, vi::kTrashArmedRadius, vi::kTrashArmedRadius),
                         SolidBrush(context, Color(appearance.criticalFill)).get());
-                    DrawGlyph(context, Glyph::Remove, tc, vi::kTrashEm, Color(appearance.textOnCritical), static_cast<float>(dpi));
+                    DrawGlyph(context, Glyph::Remove, tc, vi::kTrashEm, Color(appearance.textOnCritical));
                     return;
                 }
                 const float w = StrokeDip(vi::kTrashRingStroke), r = vi::kCenterZoneRadius - w / 2;
                 context->DrawEllipse(D2D1::Ellipse(tc, r, r), SolidBrush(context, Color(appearance.critical)).get(), w);
-                DrawGlyph(context, Glyph::Remove, tc, vi::kTrashEm, Color(appearance.critical), static_cast<float>(dpi));
+                DrawGlyph(context, Glyph::Remove, tc, vi::kTrashEm, Color(appearance.critical));
             });
             Place(armed ? trashArmed : trash, canvas, c);
         }
@@ -776,8 +775,8 @@ struct OrbitRenderer::Impl {
             Paint(canvas.surface, [&](ID2D1DeviceContext* context) {
                 const auto color = Color(active ? appearance.foreground : appearance.secondary);
                 const float x = canvas.size.x / 2, y = canvas.size.y / 2;
-                DrawGlyph(context, Glyph::ChevronLeftSmall, {x - vi::kChevronOffset, y}, vi::kChevronEm, color, static_cast<float>(dpi));
-                DrawGlyph(context, Glyph::ChevronRightSmall, {x + vi::kChevronOffset, y}, vi::kChevronEm, color, static_cast<float>(dpi));
+                DrawGlyph(context, Glyph::ChevronLeftSmall, {x - vi::kChevronOffset, y}, vi::kChevronEm, color);
+                DrawGlyph(context, Glyph::ChevronRightSmall, {x + vi::kChevronOffset, y}, vi::kChevronEm, color);
             });
             (active ? chevronActiveBrush : chevronBrush) = compositor.CreateSurfaceBrush(canvas.surface);
         }

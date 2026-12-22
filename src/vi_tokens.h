@@ -15,7 +15,6 @@ inline constexpr float kCanvas = 400.f, kPlateRadius = 168.f, kOrbitRadius = 112
 inline constexpr float kTile = 40.f, kTileRadius = 10.f, kTileStroke = 1.f;
 inline constexpr float kSeat = 48.f, kSeatRadius = 14.f, kSeatStroke = 1.5f, kSeatStrokeHighContrast = 2.5f;
 inline constexpr float kGlyphEm = 24.f;              // Segoe Fluent Icons em inside the tile
-inline constexpr float kGlyphFallbackStroke = 1.75f, kGlyphFallbackStrokeHighContrast = 2.f;  // vector fallback
 inline constexpr float kArtworkKeyline = 28.f;       // glyph-class vendor/system marks: optical box
 inline constexpr float kBadgeRadius = 6.f, kBadgeOffset = 17.f, kBadgeRing = 1.5f, kBadgeRingRadius = 7.5f, kBadgeCheckStroke = 1.5f, kBadgeDotRadius = 4.f, kBadgeDotRingRadius = 5.5f, kBadgeDotMinimumPx = 3.f;
 inline constexpr float kLabelSize = 14.f, kLabelWidth = 160.f, kLabelHeight = 20.f, kMonogramSize = 16.f, kSizeMonogramSize = 16.f, kSizePercentSize = 10.f;

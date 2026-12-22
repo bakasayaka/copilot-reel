@@ -18,7 +18,6 @@
 #include <array>
 #include <cmath>
 #include <cwctype>
-#include <initializer_list>
 #include <map>
 #include <string>
 #include <string_view>
@@ -28,7 +27,7 @@ namespace reel {
 namespace {
 using winrt::com_ptr;
 
-// ---- Command glyphs: Segoe Fluent Icons, Segoe MDL2 Assets, then vector paths.
+// ---- Command glyphs: Segoe Fluent Icons, then Segoe MDL2 Assets. Windows 11 has both.
 
 struct IconFont { com_ptr<IDWriteFontFace> face; bool attempted = false; };
 struct FontGlyph {
@@ -40,8 +39,6 @@ struct FontGlyph {
 com_ptr<IDWriteFactory> writeFactory;
 std::array<IconFont, 2> iconFonts;
 std::array<FontGlyph, static_cast<size_t>(Glyph::GenericApp) + 1> fontGlyphs;
-com_ptr<ID2D1Factory> strokeOwner;
-com_ptr<ID2D1StrokeStyle> roundStroke;
 
 wchar_t CodePoint(Glyph glyph) {
     switch (glyph) {
@@ -64,7 +61,6 @@ wchar_t CodePoint(Glyph glyph) {
     case Glyph::CheckFailed: return vi::kGlyphCheckFailed;
     case Glyph::Download: return vi::kGlyphDownload;
     case Glyph::GenericApp: return vi::kGlyphGenericApp;
-    case Glyph::Check: break;  // the badge check is always a path
     }
     return 0;
 }
@@ -89,13 +85,13 @@ IDWriteFontFace* IconFace(size_t which) {
     return font.face.get();
 }
 
-// The first icon font whose cmap has the code point; nullptr selects the vector fallback.
+// The first icon font whose cmap has the code point; nullptr when neither has it.
 const FontGlyph* ResolveGlyph(Glyph glyph) {
     auto& resolved = fontGlyphs[static_cast<size_t>(glyph)];
     if (!resolved.attempted) {
         resolved.attempted = true;
         const UINT32 point = CodePoint(glyph);
-        for (size_t which = 0; point && which < iconFonts.size() && !resolved.face; ++which) {
+        for (size_t which = 0; which < iconFonts.size() && !resolved.face; ++which) {
             auto* face = IconFace(which);
             UINT16 index = 0;
             DWRITE_GLYPH_METRICS metrics{};
@@ -138,138 +134,25 @@ D2D1_POINT_2F Snap(const PixelGrid& grid, D2D1_POINT_2F point) {
             (std::round(point.y * grid.scale + grid.dy) - grid.dy) / grid.scale};
 }
 
-ID2D1StrokeStyle* RoundStroke(ID2D1DeviceContext* context) {
+// The preferred badge's check: a path with round caps and joins, its stroke whole device pixels.
+void DrawCheck(ID2D1DeviceContext* context, D2D1_POINT_2F center, const D2D1_COLOR_F& color, float dpi) {
     com_ptr<ID2D1Factory> factory;
-    context->GetFactory(factory.put());
-    if (factory != strokeOwner) {
-        roundStroke = nullptr;
-        strokeOwner = factory;
-        auto properties = D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
-            D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND);
-        if (factory) factory->CreateStrokeStyle(properties, nullptr, 0, roundStroke.put());
-    }
-    return roundStroke.get();
-}
-
-// Vector fallback in em units around the ink center, y down. Every polyline is one
-// figure of one geometry, so joins are real joins and overlaps never double-blend.
-void FallbackFigures(ID2D1GeometrySink* sink, Glyph glyph, D2D1_POINT_2F center, float em) {
-    auto at = [&](float x, float y) { return D2D1::Point2F(center.x + x * em, center.y + y * em); };
-    auto poly = [&](std::initializer_list<D2D1_POINT_2F> points, bool closed = false) {
-        auto point = points.begin();
-        sink->BeginFigure(at(point->x, point->y), D2D1_FIGURE_BEGIN_HOLLOW);
-        for (++point; point != points.end(); ++point) sink->AddLine(at(point->x, point->y));
-        sink->EndFigure(closed ? D2D1_FIGURE_END_CLOSED : D2D1_FIGURE_END_OPEN);
-    };
-    auto arc = [&](float x, float y, float radius, D2D1_SWEEP_DIRECTION sweep, D2D1_ARC_SIZE size) {
-        sink->AddArc(D2D1::ArcSegment(at(x, y), D2D1::SizeF(radius * em, radius * em), 0, sweep, size));
-    };
-    auto circle = [&](float x, float y, float radius) {
-        sink->BeginFigure(at(x - radius, y), D2D1_FIGURE_BEGIN_HOLLOW);
-        arc(x + radius, y, radius, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL);
-        arc(x - radius, y, radius, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL);
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    };
-    auto box = [&](float left, float top, float right, float bottom, float r) {
-        constexpr auto cw = D2D1_SWEEP_DIRECTION_CLOCKWISE;
-        sink->BeginFigure(at(left + r, top), D2D1_FIGURE_BEGIN_HOLLOW);
-        sink->AddLine(at(right - r, top)); arc(right, top + r, r, cw, D2D1_ARC_SIZE_SMALL);
-        sink->AddLine(at(right, bottom - r)); arc(right - r, bottom, r, cw, D2D1_ARC_SIZE_SMALL);
-        sink->AddLine(at(left + r, bottom)); arc(left, bottom - r, r, cw, D2D1_ARC_SIZE_SMALL);
-        sink->AddLine(at(left, top + r)); arc(left + r, top, r, cw, D2D1_ARC_SIZE_SMALL);
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-    };
-    switch (glyph) {
-    case Glyph::Add: poly({{-.4f, 0}, {.4f, 0}}); poly({{0, -.4f}, {0, .4f}}); break;
-    case Glyph::Manage:
-        for (const float x : {-.215f, .215f}) for (const float y : {-.215f, .215f})
-            box(x - .155f, y - .155f, x + .155f, y + .155f, .06f);
-        break;
-    case Glyph::Preferred: circle(0, 0, .43f); poly({{-.19f, .01f}, {-.06f, .14f}, {.2f, -.12f}}); break;
-    case Glyph::Sun:
-        circle(0, 0, .19f);
-        for (int ray = 0; ray < 8; ++ray) {
-            const float angle = ray * 3.14159265f / 4, c = std::cos(angle), s = std::sin(angle);
-            poly({{c * .31f, s * .31f}, {c * .44f, s * .44f}});
-        }
-        break;
-    case Glyph::Moon:
-        // Outer disc r .42 at the origin minus a disc r .34 at (.22, -.22).
-        sink->BeginFigure(at(-.058f, -.416f), D2D1_FIGURE_BEGIN_HOLLOW);
-        arc(.416f, .058f, .42f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_LARGE);
-        arc(-.058f, -.416f, .34f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL);
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
-        break;
-    case Glyph::Edit:
-        poly({{-.38f, .38f}, {-.33f, .17f}, {.2f, -.36f}, {.36f, -.2f}, {-.17f, .33f}}, true);
-        poly({{.1f, -.26f}, {.26f, -.1f}});
-        break;
-    case Glyph::Remove:
-        poly({{-.4f, -.26f}, {.4f, -.26f}});
-        poly({{-.13f, -.26f}, {-.13f, -.4f}, {.13f, -.4f}, {.13f, -.26f}});
-        poly({{-.28f, -.26f}, {-.24f, .42f}, {.24f, .42f}, {.28f, -.26f}});
-        poly({{-.08f, -.08f}, {-.08f, .24f}}); poly({{.08f, -.08f}, {.08f, .24f}});
-        break;
-    case Glyph::Previous: case Glyph::BackChevron: poly({{.12f, -.375f}, {-.12f, 0}, {.12f, .375f}}); break;
-    case Glyph::Next: poly({{-.12f, -.375f}, {.12f, 0}, {-.12f, .375f}}); break;
-    case Glyph::ChevronLeftSmall: poly({{.1f, -.3f}, {-.1f, 0}, {.1f, .3f}}); break;
-    case Glyph::ChevronRightSmall: poly({{-.1f, -.3f}, {.1f, 0}, {-.1f, .3f}}); break;
-    case Glyph::Check: poly({{-.25f, 0}, {-.0833f, .1667f}, {.25f, -.1667f}}); break;
-    case Glyph::GenericApp: box(-.4f, -.36f, .4f, .36f, .08f); poly({{-.4f, -.15f}, {.4f, -.15f}}); break;
-    case Glyph::About: circle(0, 0, .42f); poly({{0, -.06f}, {0, .22f}}); poly({{0, -.2f}, {0, -.19f}}); break;
-    // The vector switches are outlines: the knob sits left when off and right when on.
-    case Glyph::SwitchOn: case Glyph::SwitchOff:
-        box(-.44f, -.22f, .44f, .22f, .22f);
-        circle(glyph == Glyph::SwitchOn ? vi::kSwitchKnobX : -vi::kSwitchKnobX, 0, vi::kSwitchKnobRadius);
-        break;
-    case Glyph::CheckUpdate: case Glyph::CheckFailed:
-        sink->BeginFigure(at(.36f, -.2f), D2D1_FIGURE_BEGIN_HOLLOW);
-        arc(.2f, .36f, .42f, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE);
-        sink->EndFigure(D2D1_FIGURE_END_OPEN);
-        poly({{.36f, -.42f}, {.36f, -.2f}, {.14f, -.2f}});
-        if (glyph == Glyph::CheckFailed) { poly({{0, -.14f}, {0, .06f}}); poly({{0, .17f}, {0, .18f}}); }
-        break;
-    case Glyph::Download:
-        poly({{0, -.42f}, {0, .18f}}); poly({{-.22f, -.04f}, {0, .18f}, {.22f, -.04f}}); poly({{-.36f, .42f}, {.36f, .42f}});
-        break;
-    }
-}
-
-void DrawFallback(ID2D1DeviceContext* context, Glyph glyph, D2D1_POINT_2F center, float em,
-                  ID2D1Brush* brush, float dpi, bool highContrast) {
-    com_ptr<ID2D1Factory> factory;
-    context->GetFactory(factory.put());
     com_ptr<ID2D1PathGeometry> path;
     com_ptr<ID2D1GeometrySink> sink;
-    if (!factory || FAILED(factory->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put()))) return;
-    FallbackFigures(sink.get(), glyph, center, em);
-    if (FAILED(sink->Close())) return;
-    // The badge check uses its own stroke at em = badge diameter; other glyphs scale
-    // the fallback stroke with the em. Widths land on whole device pixels.
-    float width = glyph == Glyph::Check ? vi::kBadgeCheckStroke * em / (2 * vi::kBadgeRadius) :
-        (highContrast ? vi::kGlyphFallbackStrokeHighContrast : vi::kGlyphFallbackStroke) * em / vi::kGlyphEm;
-    const float scale = dpi / 96;
-    if (scale > 0) width = (std::max)(1.f, std::round(width * scale)) / scale;
-    context->DrawGeometry(path.get(), brush, width, RoundStroke(context));
-}
-
-void DrawGlyphCore(ID2D1DeviceContext* context, Glyph glyph, D2D1_POINT_2F center, float em,
-                   const D2D1_COLOR_F& color, float dpi, bool highContrast) {
-    if (!context || !(em > 0)) return;
+    com_ptr<ID2D1StrokeStyle> round;
     com_ptr<ID2D1SolidColorBrush> brush;
-    if (FAILED(context->CreateSolidColorBrush(color, brush.put()))) return;
-    const auto grid = Grid(context);
-    if (const auto* font = glyph == Glyph::Check ? nullptr : ResolveGlyph(glyph)) {
-        // Center the ink box, then put the em origin on the pixel grid so the font's
-        // 1/16 em design grid lines up with device pixels where the size allows.
-        const auto origin = Snap(grid, {center.x - (font->ink.left + font->ink.right) * .5f * em,
-                                        center.y - (font->ink.top + font->ink.bottom) * .5f * em});
-        const FLOAT advance = 0;
-        const DWRITE_GLYPH_RUN run{font->face, em, 1, &font->index, &advance, nullptr, FALSE, 0};
-        context->DrawGlyphRun(origin, &run, brush.get(), DWRITE_MEASURING_MODE_NATURAL);
-        return;
-    }
-    DrawFallback(context, glyph, Snap(grid, center), em, brush.get(), dpi, highContrast);
+    context->GetFactory(factory.put());
+    if (!factory || FAILED(factory->CreatePathGeometry(path.put())) || FAILED(path->Open(sink.put()))) return;
+    constexpr float size = 2 * vi::kBadgeRadius;
+    sink->BeginFigure({center.x - .25f * size, center.y}, D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddLine({center.x - .0833f * size, center.y + .1667f * size});
+    sink->AddLine({center.x + .25f * size, center.y - .1667f * size});
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (FAILED(sink->Close()) || FAILED(context->CreateSolidColorBrush(color, brush.put())) ||
+        FAILED(factory->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+            D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, round.put()))) return;
+    const float scale = dpi > 0 ? dpi / 96 : 1;
+    context->DrawGeometry(path.get(), brush.get(), (std::max)(1.f, std::round(vi::kBadgeCheckStroke * scale)) / scale, round.get());
 }
 
 // ---- Raster artwork: vendor PNGs and Shell icons.
@@ -854,11 +737,11 @@ bool DrawArtwork(ID2D1DeviceContext* context, const AppTarget& item,
     if (IsCommand(item)) {
         Glyph glyph{};
         if (!CommandGlyph(item, style.appDark.value_or(style.dark), glyph)) return false;
-        DrawGlyphCore(context, glyph, center, em, style.glyph, style.dpi, style.highContrast);
+        DrawGlyph(context, glyph, center, em, style.glyph);
         // An on switch is ToggleFilled with its knob cut out, so the tile or the seat beneath the
-        // artwork shows through it. The vector fallback already draws an outlined knob.
+        // artwork shows through it.
         if (const auto* font = glyph == Glyph::SwitchOn ? ResolveGlyph(glyph) : nullptr) {
-            // The ink center as DrawGlyphCore placed it on the pixel grid.
+            // The ink center as DrawGlyph placed it on the pixel grid.
             const auto origin = Snap(Grid(context), {center.x - (font->ink.left + font->ink.right) * .5f * em,
                                                      center.y - (font->ink.top + font->ink.bottom) * .5f * em});
             const D2D1_POINT_2F ink{origin.x + (font->ink.left + font->ink.right) * .5f * em,
@@ -876,13 +759,22 @@ bool DrawArtwork(ID2D1DeviceContext* context, const AppTarget& item,
     const auto key = SourceKey(item, style.dark);
     if (const auto* source = key.empty() ? nullptr : FindSource(key))
         if (DrawRaster(context, key, *source, tile, style.dpi)) return true;
-    DrawGlyphCore(context, Glyph::GenericApp, center, em, style.glyph, style.dpi, style.highContrast);
+    DrawGlyph(context, Glyph::GenericApp, center, em, style.glyph);
     return true;
 }
 
-void DrawGlyph(ID2D1DeviceContext* context, Glyph glyph, D2D1_POINT_2F center,
-               float emDip, const D2D1_COLOR_F& color, float dpi) {
-    DrawGlyphCore(context, glyph, center, emDip, color, dpi, false);
+void DrawGlyph(ID2D1DeviceContext* context, Glyph glyph, D2D1_POINT_2F center, float em, const D2D1_COLOR_F& color) {
+    if (!context || !(em > 0)) return;
+    const auto* font = ResolveGlyph(glyph);
+    com_ptr<ID2D1SolidColorBrush> brush;
+    if (!font || FAILED(context->CreateSolidColorBrush(color, brush.put()))) return;
+    // Center the ink box, then put the em origin on the pixel grid so the font's
+    // 1/16 em design grid lines up with device pixels where the size allows.
+    const auto origin = Snap(Grid(context), {center.x - (font->ink.left + font->ink.right) * .5f * em,
+                                             center.y - (font->ink.top + font->ink.bottom) * .5f * em});
+    const FLOAT advance = 0;
+    const DWRITE_GLYPH_RUN run{font->face, em, 1, &font->index, &advance, nullptr, FALSE, 0};
+    context->DrawGlyphRun(origin, &run, brush.get(), DWRITE_MEASURING_MODE_NATURAL);
 }
 
 bool CommandGlyph(const AppTarget& item, bool darkTheme, Glyph& glyph) {
@@ -907,8 +799,6 @@ void ReleaseArtwork(ID2D1Device* device) {
     if (device) { devices.erase(device); return; }
     devices.clear();
     scaled.clear();
-    roundStroke = nullptr;
-    strokeOwner = nullptr;
 }
 
 BadgeShape MeasureBadge(TileBadge badge, D2D1_POINT_2F itemCenter, float dpi) {
@@ -953,6 +843,6 @@ void DrawBadge(ID2D1DeviceContext* context, TileBadge badge, const BadgeShape& s
     brush = nullptr;
     if (FAILED(context->CreateSolidColorBrush(colors.disc, brush.put()))) return;
     context->FillEllipse(D2D1::Ellipse(shape.center, shape.disc, shape.disc), brush.get());
-    if (badge == TileBadge::Check) DrawGlyph(context, Glyph::Check, shape.center, 2 * vi::kBadgeRadius, colors.onDisc, dpi);
+    if (badge == TileBadge::Check) DrawCheck(context, shape.center, colors.onDisc, dpi);
 }
 } // namespace reel

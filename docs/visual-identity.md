@@ -45,7 +45,7 @@ The generator never writes `tokens.json`. Scenes use the token accent fallbacks;
 | Center zone | radius 44; idle ring 1 (`ringIdle`) |
 | Tile | 40, r 10; hairline 1, inset 0.5; disabled items at 0.36 |
 | Seat | 48, r 14, concentric with the tile; stroke 1.5, inset 0.75 (high contrast 2.5) |
-| Command glyph | Segoe Fluent Icons, em 24, centered on its ink bounds; vector fallback stroke 1.75 (high contrast 2) |
+| Command glyph | Segoe Fluent Icons, em 24, centered on its ink bounds |
 | Glyph-class artwork | long ink side on the 28 DIP keyline x per-brand `opticalScale` |
 | Plated artwork | cropped to its plate, covers 40, clipped to r 10, tile hairline on top |
 | Preferred badge | accent disc r 6 at (+17, -17); plate-colored ring r 7.5 (1.5 cutout); path check 1.5 in `textOnAccent` |
@@ -119,7 +119,7 @@ The formats carry the interface locale (en-US, zh-CN, ja-JP), and a name that co
 
 | Class | Rule |
 | --- | --- |
-| Command | Segoe Fluent Icons on the neutral tile (fallback Segoe MDL2 Assets, then vector paths) |
+| Command | Segoe Fluent Icons on the neutral tile (fallback Segoe MDL2 Assets; Windows 11 has both) |
 | Glyph | open mark on the neutral tile at keyline 28 x `opticalScale` (ChatGPT, Gemini, VS Code, Antigravity, JetBrains IDEs, Junie, Toolbox; GitHub's Invertocat, `github-light` / `github-dark`, on About; Notepad, Windows Settings and custom apps through their Shell icons) |
 | Plated | own filled plate (alpha coverage >= 90%, rounded rectangle): Claude, Perplexity, ZCode, DeepSeek Harness, JetBrains Air, and the reel's own mark (`copilot-reel`) on About and on the hub's Tray icon tile in color |
 | Generic | no artwork: GenericApp E737 on the neutral tile; never initials. An executable without an icon of its own, or a shortcut that takes its icon from one, is Generic too: Windows would show its stock application icon, which passes for plated art |

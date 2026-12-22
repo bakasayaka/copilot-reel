@@ -16,17 +16,16 @@ enum class ArtworkClass {
 struct ArtworkStyle {
     float dpi = 96;            // device DPI of the surface being rasterized
     bool dark = false;         // plate theme; selects vendor light/dark variants
-    bool highContrast = false;
     D2D1_COLOR_F glyph{0, 0, 0, 1};  // command and generic glyph color
     // The app mode, which picks Appearance's sun or moon; unset follows `dark`. A contrast theme's
     // plate can be dark while the app mode is light.
     std::optional<bool> appDark;
 };
 
-// Native command glyphs: Segoe Fluent Icons, with a vector fallback.
+// Native command glyphs: Segoe Fluent Icons, or Segoe MDL2 Assets where it is missing.
 // GenericApp stays last: it sizes the glyph cache.
 enum class Glyph { Add, Manage, Preferred, Sun, Moon, Edit, Remove, Previous, Next,
-                   ChevronLeftSmall, ChevronRightSmall, BackChevron, Check,
+                   ChevronLeftSmall, ChevronRightSmall, BackChevron,
                    About, SwitchOn, SwitchOff, CheckUpdate, CheckFailed, Download, GenericApp };
 
 // UI thread. Call when the configured targets or the DPI change. May perform file
@@ -54,8 +53,7 @@ bool DrawArtwork(ID2D1DeviceContext* context, const AppTarget& item,
                  const D2D1_RECT_F& tile, const ArtworkStyle& style);
 
 // Draws a command glyph centered at `center` with an em size in DIP.
-void DrawGlyph(ID2D1DeviceContext* context, Glyph glyph, D2D1_POINT_2F center,
-               float emDip, const D2D1_COLOR_F& color, float dpi);
+void DrawGlyph(ID2D1DeviceContext* context, Glyph glyph, D2D1_POINT_2F center, float em, const D2D1_COLOR_F& color);
 
 // Maps reel:* command targets to glyphs. False for reel:language and non-commands.
 bool CommandGlyph(const AppTarget& item, bool darkTheme, Glyph& glyph);

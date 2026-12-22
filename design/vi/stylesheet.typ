@@ -32,7 +32,7 @@ Native build #t.appVersion. Units: DIP; durations in ms. Source of truth: `desig
   [Edge], [offset #n(t.edgeLayout.pointerOffset)], [#t.edgeLayout.interior\; at an edge: #t.edgeLayout.edge\; #t.edgeLayout.selection],
   [Tile], [#n(g.tile.size), r #n(g.tile.radius)], [hairline #n(g.tile.stroke), inset #n(g.tile.strokeInset)],
   [Seat], [#n(g.seat.size), r #n(g.seat.radius)], [stroke #n(g.seat.stroke), inset #n(g.seat.strokeInset)\; high contrast #n(g.seat.strokeHighContrast)\; #g.seat.relation],
-  [Command glyph], [em #n(g.glyph.em)], [#g.glyph.alignment\; vector fallback stroke #n(g.glyph.fallbackStroke) (high contrast #n(g.glyph.fallbackStrokeHighContrast))],
+  [Command glyph], [em #n(g.glyph.em)], [#g.glyph.alignment],
   [Artwork keyline], [#n(g.artwork.keyline)], [#g.artwork.note],
   [Preferred badge], [r #n(g.badge.radius) at (±#n(g.badge.offset))], [ring r #n(g.badge.ringRadius) (#n(g.badge.ring)); check #n(g.badge.checkStroke)\; #g.badge.check],
   [Language chevrons], [±#n(g.chevrons.offset), y #n(g.chevrons.orbitY)], [em #n(g.chevrons.em)\; hit #n(g.chevrons.hit)\; back chevron em #n(g.chevrons.backEm)],

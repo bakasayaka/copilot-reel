@@ -168,8 +168,7 @@ def _card(s, x, y, w, h, title, note):
 
 
 def _card_seat(s, x, y, w, h):
-    _card(s, x, y, w, h, 'Tile and seat', f'High contrast: seat stroke {f(G["seat"]["strokeHighContrast"])}. Vector fallback glyph stroke '
-          f'{f(G["glyph"]["fallbackStroke"])} ({f(G["glyph"]["fallbackStrokeHighContrast"])}).')
+    _card(s, x, y, w, h, 'Tile and seat', f'High contrast: seat stroke {f(G["seat"]["strokeHighContrast"])}.')
     k = 2.9
     cx, cy = x + 112, y + h / 2 + 6
     with s.group(cx - R.C * k, cy - R.C * k, k):
@@ -541,7 +540,7 @@ def p05():
     k = 3.0
     classes = [
         ('Command', R.cmd('add', 'Add'), f'{ICON["commandFont"]} at em {f(GLYPH_EM)}, centered on the glyph\'s ink bounds, '
-         f'in foreground. Vector fallback strokes {f(G["glyph"]["fallbackStroke"])} DIP (high contrast {f(G["glyph"]["fallbackStrokeHighContrast"])}), round caps and joins.'),
+         'in foreground.'),
         ('Glyph', R.app('chatgpt', 'ChatGPT'), f'An open mark on the neutral tile. Its long ink side fits the {f(KEYLINE)} DIP keyline × opticalScale. '
          'Also Notepad, Settings and custom apps via their Shell icons.'),
         ('Plated', R.app('claude', 'Claude'), f'A mark with its own filled plate: cropped to the plate, scaled to cover {f(TILE)} DIP, '
@@ -579,8 +578,8 @@ def p05():
     # Command glyph map: four rows of seven at a 72 pitch; the last row's tiles end above BOTTOM.
     y = y0 + chh + 38
     heading(s, ML, y, 'Command glyph map', 14)
-    caption(s, ML + 160, y, f'{ICON["commandFont"]} code points from tokens iconography.commandGlyphs; fallback {ICON["commandFontFallback"]}, '
-            'then vector paths. The badge check is always a path.', INK2, size=12)
+    caption(s, ML + 160, y, f'{ICON["commandFont"]} code points from tokens iconography.commandGlyphs; fallback {ICON["commandFontFallback"]}. '
+            'The badge check is a path.', INK2, size=12)
     glyphs = list(ICON['commandGlyphs'].items())
     per_row = 7
     gw = CW / per_row
