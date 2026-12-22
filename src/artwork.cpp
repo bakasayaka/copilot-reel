@@ -798,14 +798,6 @@ bool LooksPlated(const BYTE* pixels, UINT width, UINT height) {
     return pixels && width && height && Analyze(pixels, width, height).plated;
 }
 
-UINT ShellFrameFor(const AppTarget& item, float dpi) {
-    const auto key = SourceKey(item, false);
-    const auto* source = key.empty() ? nullptr : FindSource(key);
-    if (!source || source->png || !(dpi > 0)) return 0;
-    const auto place = Place(*source, D2D1_RECT_F{0, 0, vi::kTile, vi::kTile}, dpi);
-    return NativeFrame(*source, place.width, place.height);
-}
-
 void PrepareArtwork(const std::vector<AppTarget>& items, float dpi) {
     PreloadOfficialIconAssets();
     // Caches are keyed by pixel size, so moving between monitors keeps both scales.

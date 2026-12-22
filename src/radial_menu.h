@@ -41,11 +41,7 @@ inline bool CanConfirm(const std::vector<MenuEntry>& menu,int index) {
 }
 
 // Slot 0 of the hub (the language) is adjusted with the flanking chevrons or A/D.
-struct SlotAdjust { bool control=false,earlier=false,later=false; };
-inline SlotAdjust AdjustFor(MenuPage page) {
-    if(page==MenuPage::Settings)return {true,true,true};
-    return {};
-}
+inline bool Adjustable(MenuPage page) {return page==MenuPage::Settings;}
 
 // Moves one app to another place in the reel and keeps every field of every entry.
 inline bool MoveEntry(std::vector<AppTarget>& apps,int from,int to) {
@@ -101,7 +97,7 @@ inline void Park(std::vector<AppTarget>& parked,const AppTarget& app) {
 // a catalog agent a parked app already offers is listed once.
 inline std::vector<AppTarget> AddCatalog(const std::vector<AppTarget>& apps,const std::vector<AppTarget>& parked,
     const std::vector<AppTarget>& presets,const std::function<std::wstring(const AppTarget&)>& identity,
-    size_t* parkedCount=nullptr,size_t* installedCount=nullptr) {
+    size_t* parkedCount=nullptr) {
     std::set<std::wstring> taken;
     for(const auto& app:apps)if(auto key=identity(app);!key.empty())taken.insert(std::move(key));
     std::vector<AppTarget> restorable,installed,pending;
@@ -120,7 +116,6 @@ inline std::vector<AppTarget> AddCatalog(const std::vector<AppTarget>& apps,cons
         else if(taken.insert(std::move(key)).second)installed.push_back(preset);
     }
     if(parkedCount)*parkedCount=restorable.size();
-    if(installedCount)*installedCount=installed.size();
     restorable.insert(restorable.end(),installed.begin(),installed.end());
     restorable.insert(restorable.end(),pending.begin(),pending.end());
     return restorable;

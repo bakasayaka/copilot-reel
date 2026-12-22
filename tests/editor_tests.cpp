@@ -100,6 +100,29 @@ void Sheets() {
         Check(edit(L"C:\\Windows\\System32\\conhost.exe",at)==at && edit(L"https://example.test/",at)==1-at,"an edited app stays preferred, a website hands it on");
 }
 
+// An edit is never lost without asking: closing brings the question, Cancel goes back to the form, Don't save leaves
+// the reel as it was and Save keeps the edit.
+void Leaving() {
+    DataFolder data;
+    std::wstring error;
+    const AppTarget held{L"Notepad",TargetKind::Shell,L"C:\\Windows\\System32\\notepad.exe",L"",L""};
+    for(const bool keep:{false,true}) {
+        Check(SaveTargets({held},error),"the reel to edit is saved");
+        const HWND sheet=CreateHiddenAppEditor({held},0);
+        SetWindowTextW(Child(sheet,held.name),L"Renamed");
+        SendMessageW(sheet,WM_CLOSE,0,0);
+        Check(IsWindow(sheet) && !Child(sheet,L"Renamed"),"closing with an edit asks first");
+        Click(sheet,L"Cancel");
+        Check(Child(sheet,L"Renamed"),"Cancel goes back to the edit");
+        SendMessageW(sheet,WM_KEYDOWN,VK_ESCAPE,0);
+        Click(sheet,keep?L"Save":L"Don't save");
+        Check(!IsWindow(sheet) && LoadTargets(error).at(0).name==(keep?L"Renamed":held.name),keep?"Save keeps the edit":"Don't save leaves the reel as it was");
+    }
+    const HWND untouched=CreateHiddenAppEditor({held},0);
+    SendMessageW(untouched,WM_CLOSE,0,0);
+    Check(!IsWindow(untouched),"without an edit it closes at once");
+}
+
 // The list scrolls by pixels, so its last row ends at the bottom and a touchpad's small steps add up.
 void Scrolling() {
     constexpr int rows=400,row=34,view=5*row;
@@ -136,4 +159,4 @@ void Scrolling() {
 }
 }
 
-void EditorTests() {Sheets();Scrolling();}
+void EditorTests() {Sheets();Leaving();Scrolling();}

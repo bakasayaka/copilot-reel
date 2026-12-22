@@ -34,14 +34,11 @@ struct PageItem {
 
 struct PageModel {
     std::vector<PageItem> items;
-    std::wstring title;          // diagnostics only; never drawn
     bool isSubmenu = false;      // idle center shows the back chevron
     bool adjustControl = false; // slot 0 has flanking chevrons: the EN/ZH/JA tile on the hub
-    bool adjustEarlier = true, adjustLater = true; // a side that cannot move draws at the disabled opacity and never shows the active color
     int preferredIndex = -1;
     int selection = -1;
-    // Reflow only: the previous page's slot of each item, or -1 for a new item. When empty,
-    // items are matched to the previous page by app.
+    // Reflow only, one per item: its slot on the previous page, or -1 for a new item.
     std::vector<int> from;
 };
 
@@ -80,7 +77,6 @@ public:
     // Starts a compositor-only exit and returns the milliseconds until Hide may detach.
     unsigned BeginHide(HideStyle style = HideStyle::Cancel);
     void Hide();
-    bool UsesBackdrop() const;
     std::wstring Diagnostics() const;
 private:
     struct Impl;

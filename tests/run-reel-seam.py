@@ -12,7 +12,6 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.server
 import json
-import math
 from pathlib import Path
 import re
 import stat

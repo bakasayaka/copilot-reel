@@ -84,10 +84,7 @@ struct OrbitRenderer::Impl {
         bool plated = false;
         TileBadge badge = TileBadge::None;  // preferred agent or switch on (check), update ready (dot)
         float angle = 0, cx = 0, cy = 0;     // exact orbit center (DIP); hit testing uses the same
-        // Where a drag last sent the item and at what scale: a Reflow page starts its items here.
-        D2D1_POINT_2F at{};
-        float scale = 1;
-        bool falling = false;  // dropped into the trash: no Reflow tile starts from it
+        float scale = 1;                     // where a drag last sent it; a Reflow page starts its item there
         std::wstring artKey;
         wc::ContainerVisual root{nullptr};
         wc::SpriteVisual tile{nullptr}, art{nullptr}, artSelected{nullptr};
@@ -100,9 +97,8 @@ struct OrbitRenderer::Impl {
         PageModel model;
         wc::ContainerVisual root{nullptr};
         wc::SpriteVisual seat{nullptr};
-        // Slot-0 adjust chevrons, one sprite per side: 0 = earlier (left), 1 = later (right).
-        wc::SpriteVisual chevrons[2]{wc::SpriteVisual{nullptr}, wc::SpriteVisual{nullptr}},
-            chevronsActive[2]{wc::SpriteVisual{nullptr}, wc::SpriteVisual{nullptr}};
+        // The pair of chevrons beside slot 0, at rest and while slot 0 is selected.
+        wc::SpriteVisual chevrons{nullptr}, chevronsActive{nullptr};
         wc::CompositionPropertySet seatProps{nullptr};
         std::vector<Item> items;
         int seatIndex = -1;      // item under the seat; -1 when the seat is hidden
@@ -123,20 +119,11 @@ struct OrbitRenderer::Impl {
     bool ready = false, visible = false, closing = false, backdrop = false;
     bool contentDirty = true, appearanceSet = false;
     unsigned surfaceDraws = 0;
-    // Pages built and seats that appeared (faded in and scaled up when animated), so diagnostics
-    // show that an update in place rebuilt nothing and left the seat as it was.
-    unsigned pagesBuilt = 0, seatAppears = 0;
-    // The center's last animated steps, "what-out:ms" or "what-in:ms@delay" (P7), for diagnostics.
-    std::wstring centerSteps;
-    void CenterStep(const wchar_t* what, bool in, unsigned ms, unsigned delay = 0) {
-        centerSteps += (centerSteps.empty() ? L"" : L"|") + std::wstring(what) + (in ? L"-in:" : L"-out:") + std::to_wstring(ms) +
-            (in && delay ? L"@" + std::to_wstring(delay) : L"");
-    }
     PaintScratch scratch;  // PaintLocal's bitmap, reused while sizes repeat
     Appearance appearance;
     Language language = Language::English;
-    std::wstring sizeLabel = L"100%";  // the Reel size tile's monogram
-    std::wstring lastError, lastTransition = L"none", textFamily;
+    std::wstring sizeLabel = L"100";  // the Reel size tile's monogram, without its %
+    std::wstring lastError;
     std::wstring backdropStatus = L"solid (transparency disabled)";
     // Composition completion handlers outlive nothing: they check this token first.
     std::shared_ptr<int> life = std::make_shared<int>(0);
@@ -348,7 +335,6 @@ struct OrbitRenderer::Impl {
         sizeMonogramStyle = MakeTextStyle(fonts.get(), vi::kSizeMonogramSize, vi::kMonogramMinimumPx);
         // The % grows to the floor too, but never past the digits it follows.
         sizePercentStyle = MakeTextStyle(fonts.get(), vi::kSizePercentSize, vi::kMonogramMinimumPx, vi::kSizeMonogramSize / vi::kSizePercentSize);
-        textFamily = labelStyle.family;
     }
 
     // Text keeps scaling with the reel down to `minimumPx` device pixels (typography.minimumPx).
@@ -564,16 +550,14 @@ struct OrbitRenderer::Impl {
     // The Reel size step (P6): its digits at the language monogram's size and a smaller % on their
     // baseline, centered together, so both state-in-icon tiles share one cap height.
     void DrawSizeLabel(ID2D1DeviceContext* context, D2D1_POINT_2F centerDip, const D2D1_COLOR_F& color) {
-        if (sizeLabel.empty() || !sizeMonogramStyle.format || !sizePercentStyle.format) return;
-        const bool percent = sizeLabel.back() == L'%';
-        const std::wstring parts[2]{percent ? sizeLabel.substr(0, sizeLabel.size() - 1) : sizeLabel, percent ? L"%" : L""};
+        if (!sizeMonogramStyle.format || !sizePercentStyle.format) return;
+        const std::wstring parts[2]{sizeLabel, L"%"};
         const TextStyle* styles[2]{&sizeMonogramStyle, &sizePercentStyle};
         com_ptr<IDWriteTextLayout> layouts[2];
         DWRITE_TEXT_METRICS metrics[2]{};
         DWRITE_LINE_METRICS lines[2]{};
         float total = 0;
         for (int i = 0; i != 2; ++i) {
-            if (parts[i].empty()) continue;
             winrt::check_hresult(dwrite->CreateTextLayout(parts[i].c_str(), static_cast<UINT32>(parts[i].size()), styles[i]->format.get(),
                 vi::kTile, styles[i]->size * 4, layouts[i].put()));
             layouts[i]->GetMetrics(&metrics[i]);
@@ -584,7 +568,6 @@ struct OrbitRenderer::Impl {
         const float baseline = SnapDip(centerDip.y + sizeMonogramStyle.capRatio * sizeMonogramStyle.size / 2);
         float x = centerDip.x - total / 2;
         for (int i = 0; i != 2; ++i) {
-            if (!layouts[i]) continue;
             context->DrawTextLayout({x - metrics[i].left, baseline - lines[i].baseline}, layouts[i].get(),
                 SolidBrush(context, color).get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
             x += metrics[i].width;
@@ -812,7 +795,6 @@ struct OrbitRenderer::Impl {
     // ---- Pages.
 
     std::shared_ptr<Page> BuildPage(const PageModel& model) {
-        ++pagesBuilt;
         auto result = std::make_shared<Page>();
         auto& p = *result;
         p.model = model;
@@ -831,7 +813,6 @@ struct OrbitRenderer::Impl {
             item.angle = SlotAngle(i, count);
             item.cx = kCenter + vi::kOrbitRadius * std::cos(item.angle);
             item.cy = kCenter + vi::kOrbitRadius * std::sin(item.angle);
-            item.at = {item.cx, item.cy};
             item.badge = static_cast<int>(i) == model.preferredIndex ? TileBadge::Check : model.items[i].badge;
             item.artClass = ClassifyArtwork(item.entry.visual);
             item.plated = item.artClass == ArtworkClass::Plated;
@@ -857,28 +838,14 @@ struct OrbitRenderer::Impl {
             p.items.push_back(std::move(item));
         }
         if (model.adjustControl && count) {
-            // Both glyphs stay in one raster at their usual device pixels; each side shows
-            // its half of it through its own clipped sprite, so the halves fade independently.
-            // The cut runs through the transparent middle, on a device-pixel boundary.
             const D2D1_POINT_2F top{kCenter, kCenter - vi::kOrbitRadius};
-            const float half = chevronSize.x / 2;
-            for (int side = 0; side != 2; ++side) {
-                for (const bool active : {false, true}) {
-                    auto sprite = MakeSprite(active ? chevronActiveBrush : chevronBrush, chevronSize, top);
-                    sprite.Clip(compositor.CreateInsetClip(side ? half : 0, 0, side ? 0 : half, 0));
-                    sprite.Opacity(active ? 0 : SideIdle(model, side));
-                    p.root.Children().InsertAtTop(sprite);
-                    (active ? p.chevronsActive : p.chevrons)[side] = sprite;
-                }
-            }
+            p.chevrons = MakeSprite(chevronBrush, chevronSize, top);
+            p.chevronsActive = MakeSprite(chevronActiveBrush, chevronSize, top);
+            p.chevronsActive.Opacity(0);
+            p.root.Children().InsertAtTop(p.chevrons);
+            p.root.Children().InsertAtTop(p.chevronsActive);
         }
         return result;
-    }
-    static bool SideEnabled(const PageModel& model, int side) { return side ? model.adjustLater : model.adjustEarlier; }
-    static float SideIdle(const PageModel& model, int side) { return SideEnabled(model, side) ? 1.f : vi::kDisabledOpacity; }
-    // A side shows the foreground variant only while slot 0 is selected and that side can move.
-    bool SideActive(const PageModel& model, int side, int selected) const {
-        return model.adjustControl && selected == 0 && SideEnabled(model, side);
     }
 
     // A state tile carries its state as the last part of its target (About's switches end in
@@ -903,8 +870,8 @@ struct OrbitRenderer::Impl {
         return true;
     }
 
-    // Same slots, new state (language, preferred, enabled, movable sides, a state tile turning
-    // over): only what changed crossfades, and the seat stays where it is.
+    // Same slots, new state (language, preferred, enabled, a state tile turning over): only what
+    // changed crossfades, and the seat stays where it is.
     void UpdateInPlace(const PageModel& model, bool animate) {
         auto& p = *page;
         for (size_t i = 0; i != p.items.size(); ++i) {
@@ -974,11 +941,6 @@ struct OrbitRenderer::Impl {
         // The seat follows the new state below; force its re-evaluation.
         const int seat = p.seatIndex;
         if (seat >= 0) ItemSelected(p.items[seat], true, false);
-        // A move that reaches or leaves an end dims or restores that side; the active
-        // variant follows in SetSelectionState.
-        for (int side = 0; side != 2; ++side)
-            if (SideEnabled(model, side) != SideEnabled(p.model, side))
-                Opacity(p.chevrons[side], SideIdle(model, side), vi::kLabelFadeMs, animate);
         p.model = model;
     }
 
@@ -995,11 +957,8 @@ struct OrbitRenderer::Impl {
         const bool rebuilt = contentDirty;
         if (contentDirty) { art.clear(); BuildStatic(); contentDirty = false; }
         if (!visible || !page || rebuilt) transition = PageTransition::None;
-        lastTransition = TransitionName(transition);
         if (transition == PageTransition::Reflow) { Reflow(model); return; }
         if (transition == PageTransition::None && page && !rebuilt && SameStructure(*page, model)) {
-            // Diagnostics tell an update in place from a rebuilt page, which plays the appear animation.
-            lastTransition = L"in-place";
             UpdateInPlace(model, visible);
             SetSelectionState(model.selection, visible);
             return;
@@ -1064,7 +1023,7 @@ struct OrbitRenderer::Impl {
         auto clone = compositor.CreateContainerVisual();
         clone.Size(itemSize);
         clone.CenterPoint({itemSize.x / 2, itemSize.y / 2, 0});
-        clone.Offset(ItemOffset(item.at));
+        clone.Offset(ItemOffset({item.cx, item.cy}));
         const D2D1_POINT_2F local{itemSize.x / 2, itemSize.y / 2};
         if (seated) clone.Children().InsertAtTop(MakeSprite(seatBrush, seatSize, local));
         else if (item.tile) clone.Children().InsertAtTop(MakeSprite(TileBrush(item.badge), itemSize, local));
@@ -1104,7 +1063,6 @@ struct OrbitRenderer::Impl {
     }
     // Sends an item to `to` from wherever it is now.
     void MoveItem(Item& item, D2D1_POINT_2F to, unsigned ms, const wc::CompositionEasingFunction& ease) {
-        item.at = to;
         auto offset = compositor.CreateVector3KeyFrameAnimation();
         offset.InsertExpressionKeyFrame(0, L"this.StartingValue");
         offset.InsertKeyFrame(1, ItemOffset(to), ease);
@@ -1177,7 +1135,6 @@ struct OrbitRenderer::Impl {
         });
         if (item.lifted) Detach(item.root, item.lifted);
         item.lifted = MakeSprite(compositor.CreateSurfaceBrush(canvas.surface), canvas.size, {h, h});
-        item.lifted.CenterPoint({canvas.size.x / 2, canvas.size.y / 2, 0});
         item.lifted.Scale({1 / lift, 1 / lift, 1});
         item.root.Children().InsertAtTop(item.lifted);
         for (const auto& visual : {item.tile, item.art, item.artSelected}) Settle(visual, 0);
@@ -1197,7 +1154,6 @@ struct OrbitRenderer::Impl {
         const int from = p.drag;
         auto& lifted = p.items[from];
         // The lifted item follows the pointer without easing.
-        lifted.at = point;
         lifted.root.StopAnimation(L"Offset");
         lifted.root.Offset(ItemOffset(point));
         if (slot < 0 || static_cast<size_t>(slot) >= count) slot = from;
@@ -1217,7 +1173,6 @@ struct OrbitRenderer::Impl {
             p.overTrash = overTrash;
             ScaleItem(lifted, overTrash ? vi::kDragOverTrashScale : vi::kDragLiftScale, vi::kDragArmMs, decelerate);
             Opacity(lifted.root, overTrash ? vi::kDragOverTrashOpacity : 1.f, vi::kDragArmMs, true);
-            centerSteps.clear();
             UpdateCenter(true);
         }
     }
@@ -1242,7 +1197,6 @@ struct OrbitRenderer::Impl {
             break;
         case DragEnd::Remove:
             // The lifted item falls into the trash; the Reflow page that follows keeps it until it is gone.
-            lifted.falling = true;
             MoveItem(lifted, {kCenter, kCenter}, vi::kDragRemoveMs, accelerate);
             ScaleItem(lifted, vi::kDragRemoveScaleTo, vi::kDragRemoveMs, accelerate);
             Opacity(lifted.root, 0, vi::kDragRemoveMs, true, accelerate);
@@ -1250,7 +1204,6 @@ struct OrbitRenderer::Impl {
         default:
             break;
         }
-        centerSteps.clear();
         UpdateCenter(true);
     }
 
@@ -1259,7 +1212,7 @@ struct OrbitRenderer::Impl {
             a.workingDirectory == b.workingDirectory;
     }
 
-    // The same page in a new order: every item travels from where it is (`at`) to its new slot, an
+    // The same page in a new order: every item travels from where it is to its new slot, an
     // item that is new fades in, and an item that is gone shrinks away with the outgoing page.
     void Reflow(const PageModel& model) {
         auto next = BuildPage(model);
@@ -1267,24 +1220,15 @@ struct OrbitRenderer::Impl {
         auto previous = page;
         page = next;
         pagesLayer.Children().InsertAtTop(next->root);
-        if (!previous) { SetSelectionState(model.selection, false); return; }
         const size_t count = previous->items.size();
         std::vector<bool> used(count);
         auto batch = compositor.CreateScopedBatch(wc::CompositionBatchTypes::Animation);
         for (size_t i = 0; i != next->items.size(); ++i) {
             auto& item = next->items[i];
-            // The controller names each item's previous slot; otherwise the first unused tile of
-            // the same app that is not falling into the trash.
             size_t match = count;
-            if (model.from.size() == next->items.size()) {
-                const int from = model.from[i];
-                if (from >= 0 && static_cast<size_t>(from) < count && !used[from] &&
-                    SameVisual(previous->items[from].entry.visual, item.entry.visual)) match = from;
-            } else {
-                for (size_t j = 0; j != count; ++j)
-                    if (!used[j] && !previous->items[j].falling &&
-                        SameVisual(previous->items[j].entry.visual, item.entry.visual)) { match = j; break; }
-            }
+            const int from = model.from[i];
+            if (from >= 0 && static_cast<size_t>(from) < count && !used[from] &&
+                SameVisual(previous->items[from].entry.visual, item.entry.visual)) match = from;
             const float rest = RestOpacity(item);
             if (match == count) {
                 item.root.Opacity(0);
@@ -1294,11 +1238,9 @@ struct OrbitRenderer::Impl {
             used[match] = true;
             auto& old = previous->items[match];
             // Starts where the old tile is drawn, even while its own travel is still running.
-            const D2D1_POINT_2F home = item.at;
-            item.at = home;
             auto offset = compositor.CreateVector3KeyFrameAnimation();
             offset.InsertExpressionKeyFrame(0, L"old.Offset");
-            offset.InsertKeyFrame(1, ItemOffset(home), drill);
+            offset.InsertKeyFrame(1, ItemOffset({item.cx, item.cy}), drill);
             offset.SetReferenceParameter(L"old", old.root);
             offset.Duration(Ms(vi::kDragSettleMs));
             item.root.StartAnimation(L"Offset", offset);
@@ -1336,19 +1278,6 @@ struct OrbitRenderer::Impl {
     }
 
     // ---- Selection and center.
-
-    // Which chevron sides the page draws as movable: none, both, earlier, later or blocked.
-    const wchar_t* AdjustState() const {
-        if (!page || !page->model.adjustControl || page->items.empty()) return L"none";
-        const auto& m = page->model;
-        return m.adjustEarlier ? (m.adjustLater ? L"both" : L"earlier") : (m.adjustLater ? L"later" : L"blocked");
-    }
-
-    // The center trash: hidden, idle, armed, or disabled while one app remains.
-    const wchar_t* TrashState() const {
-        if (!page || page->drag < 0) return L"hidden";
-        return !page->trash ? L"disabled" : page->overTrash ? L"armed" : L"idle";
-    }
 
     // A hovered disabled item gets no seat; its name is drawn in `secondary` so it does not read as
     // choosable (R13).
@@ -1420,7 +1349,6 @@ struct OrbitRenderer::Impl {
 
     void SetSelectionState(int selected, bool animate, unsigned backDelay = 0, unsigned labelMs = vi::kLabelFadeMs,
                            unsigned seatFadeMs = vi::kSeatFadeMs) {
-        centerSteps.clear();
         if (page) {
             auto& p = *page;
             if (selected < -1 || static_cast<size_t>(selected + 1) > p.items.size()) selected = -1;
@@ -1434,10 +1362,8 @@ struct OrbitRenderer::Impl {
                     // A travel in flight stops where it is and fades there.
                     StopSeat(p);
                     Opacity(p.seat, 0, seatFadeMs, animate);
-                    if (animate) CenterStep(L"seat", false, seatFadeMs);
                 } else if (previous < 0) {
                     PlaceSeat(p, seat);
-                    ++seatAppears;
                     if (animate) {
                         p.seat.StartAnimation(L"Opacity", ScalarAnimation(0.f, 1, vi::kSeatFadeMs, linear));
                         p.seat.StartAnimation(L"Scale", ScaleAnimation(vi::kSeatAppearScaleFrom, 1, vi::kSeatAppearMs, decelerate));
@@ -1447,8 +1373,7 @@ struct OrbitRenderer::Impl {
                 }
                 p.seatIndex = seat;
             }
-            for (int side = 0; side != 2; ++side)
-                Opacity(p.chevronsActive[side], SideActive(p.model, side, selected) ? 1.f : 0.f, vi::kLabelFadeMs, animate);
+            Opacity(p.chevronsActive, selected == 0 ? 1.f : 0.f, vi::kLabelFadeMs, animate);
         }
         const bool nameLeft = UpdateLabel(animate, labelMs);
         UpdateCenter(animate, backDelay, nameLeft);
@@ -1474,11 +1399,9 @@ struct OrbitRenderer::Impl {
                     appearance.highContrast ? appearance.disabledText : appearance.secondary));
             });
             Opacity(labels[next], 1, ms, animate, linear, occupied ? vi::kCenterClearMs : 0);
-            if (animate) CenterStep(L"name", true, ms, occupied ? vi::kCenterClearMs : 0);
             activeLabel = next;
         }
         Opacity(current, 0, (std::min)(ms, vi::kCenterClearMs), animate);
-        if (animate && hadName) CenterStep(L"name", false, (std::min)(ms, vi::kCenterClearMs));
         return hadName;
     }
 
@@ -1495,20 +1418,19 @@ struct OrbitRenderer::Impl {
             dragging && page->overTrash ? 1.f : 0.f};
         const bool clearing = nameLeft || next.ringIdle < center.ringIdle || next.back < center.back || next.trash < center.trash;
         const unsigned enter = clearing ? vi::kCenterClearMs : 0;
-        auto fade = [&](const wchar_t* what, const wc::Visual& visual, float from, float to, unsigned ms, unsigned delay = 0) {
+        auto fade = [&](const wc::Visual& visual, float from, float to, unsigned ms, unsigned delay = 0) {
             if (to < from) Opacity(visual, to, vi::kCenterClearMs, animate, linear);
             else Opacity(visual, to, ms, animate, linear, (std::max)(enter, delay));
-            if (animate && from >= 0) CenterStep(what, to > from, to < from ? vi::kCenterClearMs : ms, (std::max)(enter, delay));
         };
-        if (next.trash != center.trash) fade(L"trash", trash, center.trash, next.trash, vi::kDragArmMs);
+        if (next.trash != center.trash) fade(trash, center.trash, next.trash, vi::kDragArmMs);
         if (next.armed != center.armed) {
             Opacity(trashArmed, next.armed, vi::kDragArmMs, animate);
             if (next.armed > 0 && animate && Animated())
                 trashArmed.StartAnimation(L"Scale", ScaleAnimation(vi::kDragArmScaleFrom, 1, vi::kDragArmMs, decelerate));
         }
-        if (next.ringIdle != center.ringIdle) fade(L"ring", ringIdle, center.ringIdle, next.ringIdle, vi::kRingHideMs);
+        if (next.ringIdle != center.ringIdle) fade(ringIdle, center.ringIdle, next.ringIdle, vi::kRingHideMs);
         if (next.back != center.back || (backDelay && next.back > 0))
-            fade(L"back", back, center.back, next.back, vi::kLabelFadeMs, next.back > 0 ? backDelay : 0);
+            fade(back, center.back, next.back, vi::kLabelFadeMs, next.back > 0 ? backDelay : 0);
         center = next;
     }
 
@@ -1528,23 +1450,18 @@ struct OrbitRenderer::Impl {
                 DropRaster(item);
                 Settle(item.root, RestOpacity(item));
                 item.root.StopAnimation(L"Offset");
-                item.at = {item.cx, item.cy};
                 item.scale = 1;
-                item.root.Offset(ItemOffset(item.at));
+                item.root.Offset(ItemOffset({item.cx, item.cy}));
                 ItemSelected(item, static_cast<int>(i) == p.seatIndex, false);
             }
             Settle(p.seat, p.seatIndex >= 0 ? 1.f : 0.f);
             if (p.seatIndex >= 0) PlaceSeat(p, p.seatIndex);
             else StopSeat(p);
-            for (int side = 0; side != 2; ++side) {
-                Settle(p.chevrons[side], SideIdle(p.model, side));
-                Settle(p.chevronsActive[side], SideActive(p.model, side, p.model.selection) ? 1.f : 0.f);
-            }
+            Settle(p.chevrons, 1);
+            Settle(p.chevronsActive, p.model.selection == 0 ? 1.f : 0.f);
         }
         Settle(labels[activeLabel], labelText.empty() ? 0.f : 1.f);
         Settle(labels[1 - activeLabel], 0);
-        for (const wc::Visual& visual : std::initializer_list<wc::Visual>{ringIdle, back})
-            visual.StopAnimation(L"Scale");
         Settle(trash, 0);
         Settle(trashArmed, 0);
         center = {};
@@ -1590,7 +1507,7 @@ struct OrbitRenderer::Impl {
             auto& p = *page;
             auto& chosen = p.items[p.seatIndex];
             for (const wc::Visual& visual : std::initializer_list<wc::Visual>{base, backdropVisual, ringIdle,
-                     back, trash, trashArmed, labels[0], labels[1], p.chevrons[0], p.chevrons[1], p.chevronsActive[0], p.chevronsActive[1]})
+                     back, trash, trashArmed, labels[0], labels[1], p.chevrons, p.chevronsActive})
                 Opacity(visual, 0, vi::kCommitFadeMs, true);
             for (auto& item : p.items) if (&item != &chosen) Opacity(item.root, 0, vi::kCommitFadeMs, true);
             for (const wc::Visual& visual : std::initializer_list<wc::Visual>{chosen.root, p.seat}) {
@@ -1683,9 +1600,7 @@ void OrbitRenderer::SetLanguage(Language language) {
     if (impl_->ready) impl_->Run([&] { impl_->CreateTextFormats(); });
 }
 void OrbitRenderer::SetReelSize(unsigned percent) {
-    auto label = std::to_wstring(percent) + L"%";
-    if (impl_->ready) impl_->Run([&] { impl_->sizeLabel = label; });
-    else impl_->sizeLabel = label;
+    impl_->sizeLabel = std::to_wstring(percent);
 }
 void OrbitRenderer::SetPage(const PageModel& page, PageTransition transition, int originIndex) {
     // A page change during the exit would re-show items; the next Start sets the page again.
@@ -1729,23 +1644,11 @@ unsigned OrbitRenderer::BeginHide(HideStyle style) {
 void OrbitRenderer::Hide() {
     if (impl_->ready) impl_->Run([&] { impl_->Hide(); });
 }
-bool OrbitRenderer::UsesBackdrop() const { return impl_->backdrop; }
 std::wstring OrbitRenderer::Diagnostics() const {
     const auto& self = *impl_;
-    const auto& page = self.page;
-    return L"centerLabel=" + (self.visible ? self.CenterText() : L"") +
-        L"\r\nWindows Composition + Direct2D/DirectWrite; icons=official-artwork-unified-tiles+segoe-fluent-icons; material=" +
-        self.backdropStatus + L"; menu=" + (page ? page->model.title : L"") + L"; submenu=" + (page && page->model.isSubmenu ? L"yes" : L"no") +
-        L"; adjust=" + self.AdjustState() + L"; transition=" + self.lastTransition +
-        L"; drag=" + std::to_wstring(page ? page->drag : -1) + L"; trash=" + self.TrashState() +
-        L"; animation=open-fade83-scale167/close83/commit133/seat-spring/drill250/handoff200; center=quiet; perimeter=neutral" +
-        L"; text=" + self.textFamily + L"; DPI=" + std::to_wstring(self.dpi) +
-        L"; surface draws=" + std::to_wstring(self.surfaceDraws) +
-        L"; pages built=" + std::to_wstring(self.pagesBuilt) + L"; seat appears=" + std::to_wstring(self.seatAppears) +
-        L"; center steps=" + (self.centerSteps.empty() ? std::wstring(L"none") : self.centerSteps) +
-        L"; name role=" + (self.labelText.empty() ? L"none" : self.labelDisabled ? L"secondary" : L"foreground") +
-        L"; lifted=" + (page && page->drag >= 0 && page->items[page->drag].lifted ? L"raster" : L"none") +
-        L"; device=WARP" +
+    return L"centerLabel=" + (self.visible ? self.CenterText() : L"") + L"\r\nmaterial=" + self.backdropStatus +
+        L"; text=" + self.labelStyle.family + L"; DPI=" + std::to_wstring(self.dpi) +
+        L"; surface draws=" + std::to_wstring(self.surfaceDraws) + L"; device=WARP" +
         (self.lastError.empty() ? L"" : L"; last error=" + self.lastError);
 }
 } // namespace reel

@@ -17,12 +17,6 @@ namespace reel {
 // True when the text contains kana: such a name is Japanese whatever the interface language.
 bool HasKana(std::wstring_view text) noexcept;
 
-// The locale a name is laid out with: ja-JP when it contains kana, so its kanji take Japanese
-// forms in every interface language; otherwise the interface's own.
-inline const wchar_t* TextLocale(std::wstring_view text, Language language) noexcept {
-    return HasKana(text) ? vi::kJapaneseLocale : LocaleName(language);
-}
-
 // A size in DIP that draws at least `minimumPx` device pixels at `dpi` (typography.minimumPx):
 // text shrinks with the reel and its size step only down to that floor, and a raised size is at
 // most `maxGrowth` times `dip`.

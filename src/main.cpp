@@ -41,9 +41,7 @@
 #include <filesystem>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <iomanip>
-#include <optional>
 #include <sstream>
 #include <thread>
 #include <utility>
@@ -465,7 +463,6 @@ public:
             L"; selected="+std::to_wstring(gesture_.Selected())+L"; active="+(gesture_.Active()?L"1":L"0")+
             L"; drag="+std::to_wstring(drag_.active?drag_.from:-1)+L"; target="+DragTarget());
     }
-    void RealInputIgnored() {++realInputIgnored_;}
     // Nothing reaches the reel behind an editor, a picker or a message box over the open reel, and the
     // Copilot key waits while a tile is dragged.
     ReelContext Context() const {return {gesture_.Active(),editorOpen_ || drag_.active || !IsWindowEnabled(window)};}
@@ -627,7 +624,7 @@ public:
     void ActivateMenu() {
         SetWindowLongPtrW(window,GWL_EXSTYLE,GetWindowLongPtrW(window,GWL_EXSTYLE)&~WS_EX_NOACTIVATE);
         // A test instance never takes the user's focus.
-        if(CurrentTestInput().active) {activationRequested_=true;return;}
+        if(CurrentTestInput().active)return;
         SetForegroundWindow(window);SetFocus(window);
         if(GetForegroundWindow()!=window)Log(L"Windows did not give the menu the keyboard");
     }
@@ -692,16 +689,14 @@ public:
         menu_=BuildMenu(page_,items_,addCatalog_,presetOffset_,editing_,addParked_,About());
         PageModel model;
         for(const auto& entry:menu_)model.items.push_back({entry.visual,entry.enabled,entry.badge});
-        model.title=MenuTitle();model.isSubmenu=page_!=MenuPage::Main;
-        const auto adjust=AdjustFor(page_);
-        model.adjustControl=adjust.control;model.adjustEarlier=adjust.earlier;model.adjustLater=adjust.later;
+        model.isSubmenu=page_!=MenuPage::Main;
+        model.adjustControl=Adjustable(page_);
         model.preferredIndex=page_==MenuPage::Main || page_==MenuPage::Manage?PreferredTargetIndex(items_):
             page_==MenuPage::Entry && PreferredTargetIndex(items_)==editing_?0:-1;
         model.selection=gesture_.Selected();
         auto transition=PageTransition::None;
-        if(reflow && pageShown_ && gesture_.Active() && shownPage_==page_) {
-            transition=PageTransition::Reflow;
-            if(reflowFrom_.size()==model.items.size())model.from=reflowFrom_;
+        if(reflow && pageShown_ && gesture_.Active() && shownPage_==page_ && reflowFrom_.size()==model.items.size()) {
+            transition=PageTransition::Reflow;model.from=reflowFrom_;
         }
         else if(pageShown_ && gesture_.Active()) {
             const int from=Depth(shownPage_),to=Depth(page_);
@@ -745,7 +740,7 @@ public:
     // -1 on the earlier (left) chevron, +1 on the later (right) one, 0 elsewhere. The slot-0 seat
     // and its preferred badge reach into both hit boxes; a click there is on the tile.
     int AdjustArrow(POINT point) const {
-        if(!AdjustFor(page_).control)return 0;
+        if(!Adjustable(page_))return 0;
         const auto bounds=renderer_->AdjustArrowBounds();
         const float tile=vi::kBadgeOffset+vi::kBadgeRingRadius+.5f;
         if(std::abs(point.x-kCenterDip)<=tile && std::abs(point.y-(bounds.first.top+bounds.first.bottom)/2)<=tile)return 0;
@@ -785,7 +780,7 @@ public:
     void SwitchLanguage(int direction=1) {
         const auto language=StepLanguage(CurrentLanguage(),direction<0?-1:1);
         if(!SaveLanguage(language)) {SaveFailed(L"Language");return;}
-        SetLanguage(language);renderer_->SetLanguage(language);RenderMenu();RefreshOsdAppearance();
+        SetLanguage(language);renderer_->SetLanguage(language);RenderMenu();
         Log(std::wstring(L"Language changed: ")+LocaleName(language));
     }
     // The hub's Reel size moves to the next step and wraps. The open reel is placed again around
@@ -805,15 +800,11 @@ public:
         RenderMenu();
         Log(L"Reel size: "+std::to_wstring(ReelSizePercent(next))+L"%; DPI="+std::to_wstring(dpi_));
     }
-    // The native editor changed and saved the language.
-    void LanguageChanged() {
-        renderer_->SetLanguage(CurrentLanguage());RenderMenu();
-    }
     void KeyDown(WPARAM key) {
         if(!input_.Persistent() || !gesture_.Active())return;
         const int count=static_cast<int>(menu_.size()),selected=gesture_.Selected();
         const bool manage=page_==MenuPage::Manage;
-        const auto route=RouteKey(static_cast<UINT>(key),GetKeyState(VK_SHIFT)<0,AdjustFor(page_).control,selected,manage);
+        const auto route=RouteKey(static_cast<UINT>(key),GetKeyState(VK_SHIFT)<0,Adjustable(page_),selected,manage);
         // While a tile is pressed or lifted only Back (Esc) does anything: it puts the tile back.
         if(drag_.from>=0 && route!=KeyRoute::Back)return;
         const bool app=manage && selected>=0 && static_cast<size_t>(selected)<items_.size();
@@ -1158,7 +1149,7 @@ public:
     void OpenEditor(int index,const AppTarget* preset=nullptr) {
         // Set first: FinishHide hands a waiting update to Windows unless an editor is open.
         editorOpen_=true;gesture_.Cancel();Hide(false);FinishHide();
-        if(preset)ShowPresetTargetEditor(window,*preset);else ShowTargetEditor(window,index);
+        ShowTargetEditor(window,index,preset);
         // An editor that could not open posts no close message; never leave the Copilot key blocked. It
         // may have read a list the reel could not read before, so the reel takes that list too.
         if(!OsdOpen()) {
@@ -1269,7 +1260,6 @@ public:
         currentAppearance_=appearance_->Read();
         renderer_->SetAppearance(currentAppearance_);
         ApplyMenuTheme(currentAppearance_);UpdateTrayIcon();
-        RefreshOsdAppearance();
         Log(L"Appearance: "+std::wstring(currentAppearance_.dark?L"dark":L"light")+L", transparency="+(currentAppearance_.transparency?L"on":L"off"));
     }
     void Reload() {
@@ -1442,8 +1432,6 @@ public:
         // What each tile should show, independently of the renderer's cache: tiles with different
         // identities must render differently (tools/capture-seam.py compares their pixels).
         for(const auto& entry:menu_)art+=(art.empty()?L"":L"\t")+ArtworkIdentity(entry.visual,currentAppearance_.dark);
-        const auto adjust=AdjustFor(page_);
-        const wchar_t* adjustName=!adjust.control?L"none":adjust.earlier && adjust.later?L"both":adjust.earlier?L"earlier":adjust.later?L"later":L"blocked";
         std::wstring parkedNames;
         for(const auto& app:parked_)parkedNames+=(parkedNames.empty()?L"":L"|")+AppDisplayName(app);
         text<<L"Copilot Reel "<<(updater_?updater_->CurrentVersion():ExecutableVersion())<<L"\r\n"<<L"DPI="<<dpi_<<L"\r\nreelScale="<<vi::kReelScale<<L"\r\nreelSize="<<ReelSizePercent(CurrentReelSize())<<L"\r\n"<<L"dark="<<currentAppearance_.dark<<L"\r\ntransparencyRequested="<<currentAppearance_.transparency
@@ -1452,7 +1440,7 @@ public:
             <<L"\r\npreferredIndex="<<PreferredTargetIndex(items_)<<L"\r\ngestureActive="<<gesture_.Active()
             <<L"\r\ngestureSelected="<<gesture_.Selected()
             <<L"\r\npreview="<<input_.Persistent()<<L"\r\nheld="<<input_.Held()<<L"\r\neditorOpen="<<editorOpen_
-            <<L"\r\nmenuNames="<<names<<L"\r\nmenuArt="<<art<<L"\r\nadjust="<<adjustName<<L"\r\naddCatalog="<<addCatalog_.size()<<L"\r\naddInstalled="<<addInstalled_
+            <<L"\r\nmenuNames="<<names<<L"\r\nmenuArt="<<art<<L"\r\naddCatalog="<<addCatalog_.size()
             <<L"\r\naddParked="<<addParked_<<L"\r\nparked="<<parked_.size()<<L"\r\nparkedNames="<<parkedNames
             <<L"\r\ndrag="<<(drag_.active?drag_.from:-1)<<L"\r\ndragTarget="<<DragTarget()
             <<L"\r\ntopmost="<<((GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_TOPMOST)?1:0)
@@ -1460,11 +1448,6 @@ public:
             <<L"\r\nvisualOverride="<<(visual.raw.empty()?std::wstring(L"none"):visual.raw)
             // Captured pointer relative to the plate center in DIP; nonzero only when an edge clamped the plate.
             <<L"\r\nanchor="<<(anchor_.x-centerX_)*96/dpi_<<L","<<(anchor_.y-centerY_)*96/dpi_;
-        std::wstring badges;
-        for(const auto& entry:menu_)
-            badges+=(badges.empty()?L"":L"|")+std::wstring(entry.badge==TileBadge::Check?L"check":entry.badge==TileBadge::Dot?L"dot":L"-");
-        std::wstring enabled;
-        for(const auto& entry:menu_)enabled+=entry.enabled?L"1":L"0";
         const auto updates=CurrentUpdatePreferences();
         // The tray menu as it would open now: its items ("-" a separator), the checked ones and its theme.
         std::wstring trayMenu,trayChecked;
@@ -1472,7 +1455,7 @@ public:
             trayMenu+=(trayMenu.empty()?L"":L"|")+std::wstring(item.command?item.text:L"-");
             if(item.checked)trayChecked+=(trayChecked.empty()?L"":L"|")+std::wstring(item.text);
         }
-        text<<L"\r\nmenuBadges="<<badges<<L"\r\nmenuEnabled="<<enabled<<L"\r\nautoCheck="<<updates.autoCheck<<L"\r\nautoInstall="<<updates.autoInstall
+        text<<L"\r\nautoCheck="<<updates.autoCheck<<L"\r\nautoInstall="<<updates.autoInstall
             <<L"\r\nlastUpdateCheck="<<updates.lastCheck
             // The saved choice (a test instance keeps it and shows no icon unless the seam asks for
             // a hidden one), then the icon the notification area shows: its style, size and the
@@ -1483,9 +1466,7 @@ public:
             <<L"\r\ntrayTaskbar="<<(TaskbarLight()?L"light":L"dark")<<L"\r\ntrayMenu="<<trayMenu<<L"\r\ntrayMenuChecked="<<trayChecked
             <<L"\r\ntrayMenuTheme="<<(TrayMenuAppearance(currentAppearance_,TaskbarLight()).dark?L"dark":L"light")
             <<L"\r\n"<<updater_->Diagnostics();
-        if(CurrentTestInput().active)
-            text<<L"\r\ntestInput=on\r\ntestRun="<<CurrentTestInput().runId<<L"\r\nrealInputIgnored="<<realInputIgnored_
-                <<L"\r\nactivationRequested="<<activationRequested_;
+        if(CurrentTestInput().active)text<<L"\r\ntestInput=on\r\ntestRun="<<CurrentTestInput().runId;
         text<<L"\r\n"<<renderer_->Diagnostics();
         const auto bytes=winrt::to_string(text.str());
         const auto path=DataDirectory()+L"\\diagnostics.txt";
@@ -1538,7 +1519,7 @@ public:
         if(!artworkPending_)return;
         artworkPending_=false;PrepareArtwork(presets_,static_cast<float>(ExpectedReelDpi()));
     }
-    void UpdateAddCatalog() {addCatalog_=AddCatalog(items_,parked_,presets_,InstalledIdentity,&addParked_,&addInstalled_);}
+    void UpdateAddCatalog() {addCatalog_=AddCatalog(items_,parked_,presets_,InstalledIdentity,&addParked_);}
     bool Ready() const {return ready_;}
     bool Active() const {return gesture_.Active();}
     // A closing or idle reel never handles clicks. HTTRANSPARENT passes them only to
@@ -1570,9 +1551,9 @@ private:
     Appearance currentAppearance_;
     // parked_: apps taken out of the reel, with their settings (parked.ini).
     std::vector<AppTarget> items_,parked_,presets_,addCatalog_;
-    size_t addParked_=0,addInstalled_=0;
+    size_t addParked_=0;
     Drag drag_;
-    // The previous slot of each item for the next Reflow page, or empty to match tiles by app.
+    // The previous slot of each item for the next Reflow page, or empty.
     std::vector<int> reflowFrom_;
     bool artworkPending_=false;
     std::vector<MenuEntry> menu_;
@@ -1588,8 +1569,6 @@ private:
     HWND previousForeground_=nullptr;
     ReelInput input_;
     std::deque<std::variant<CommandPacket,TestPacket>> pending_;
-    unsigned realInputIgnored_=0;
-    bool activationRequested_=false;
     std::vector<LaunchFailure> failures_;
     GestureState gesture_;
     POINT anchor_{},pageCursor_{},lastPointer_{};
@@ -1621,9 +1600,10 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd,UINT message,WPARAM wParam,LPARAM lPa
     try {
         static const UINT taskbarCreated=RegisterWindowMessageW(L"TaskbarCreated");
         if(message==taskbarCreated) {if(self->HasTray())self->AddTray();return 0;}
+        // A test instance takes its input as test packets and nothing from the real mouse and keyboard.
         if(CurrentTestInput().active) switch(message) {
             case WM_INPUT:case WM_MOUSEMOVE:case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_RBUTTONUP:case WM_KEYDOWN:
-                self->RealInputIgnored();return 0;
+                return 0;
             default:break;
         }
         switch(message) {
@@ -1653,7 +1633,6 @@ LRESULT CALLBACK WindowProcedure(HWND hwnd,UINT message,WPARAM wParam,LPARAM lPa
         case kAppearanceMessage:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:self->RefreshAppearance();return 0;
         case kConfigChangedMessage:self->Reload();return 0;
         case kTargetEditorClosedMessage:self->EditorClosed();return 0;
-        case kLanguageChangedMessage:self->LanguageChanged();return 0;
         case kLaunchFailedMessage:self->LaunchFailed(std::unique_ptr<LaunchFailure>(reinterpret_cast<LaunchFailure*>(lParam)));return 0;
         case kIdleArtworkMessage:if(!self->Active())self->FlushArtwork();return 0;
         case kUpdateMessage:self->UpdateChanged();return 0;

@@ -85,7 +85,7 @@ void Pages() {
     Check(first.size()==7 && first[5].action==MenuAction::Custom && first[6].action==MenuAction::Next,"Add shows five entries, Custom app and Next");
     Check(last.size()==5 && last[0].index==10 && last[4].action==MenuAction::Previous,"its last page goes back and keeps the entries' places");
     Check(BuildMenu(MenuPage::Presets,{},{}).size()==1,"with nothing to offer Custom app remains");
-    Check(AdjustFor(MenuPage::Settings).control && !AdjustFor(MenuPage::Entry).control,"only the hub has chevrons");
+    Check(Adjustable(MenuPage::Settings) && !Adjustable(MenuPage::Entry),"only the hub has chevrons");
 
     SetTrayMonochrome(true);
     const auto monochrome=BuildMenu(MenuPage::Settings,{},{});
@@ -141,13 +141,13 @@ void AddList() {
     const std::vector<AppTarget> catalog{{L"ChatGPT / Codex",TargetKind::Aumid,L"OpenAI.Codex_2p2nqsd0c76g0!App",L"",L""},
         Shell(L"Antigravity",L""),Shell(L"ZCode",L"C:\\Apps\\ZCode.exe"),Shell(L"Cursor",L"C:\\Apps\\Cursor.exe")};
     const auto names=[](const std::vector<AppTarget>& list) {std::wstring all;for(const auto& app:list)all+=app.name+L"|";return all;};
-    size_t restorable=0,installed=0;
-    Check(names(AddCatalog(saved,{},catalog,identity,&restorable,&installed))==L"ZCode|Cursor|Antigravity|" && installed==2,"installed agents come first, without those in the reel");
+    Check(names(AddCatalog(saved,{},catalog,identity))==L"ZCode|Cursor|Antigravity|","installed agents come first, without those in the reel");
     const auto mine=Shell(L"My ZCode",L"C:\\Apps\\ZCode.exe",L"--profile work",L"D:\\Work"),site=Shell(L"Docs",L"https://example.com/docs");
     std::vector<AppTarget> parked;
     Park(parked,site);Park(parked,mine);Park(parked,saved[1]);Park(parked,mine);
     Check(names(parked)==L"My ZCode|Science|Docs|","an app parked again moves to the front");
-    const auto add=AddCatalog(saved,parked,catalog,identity,&restorable,&installed);
+    size_t restorable=0;
+    const auto add=AddCatalog(saved,parked,catalog,identity,&restorable);
     Check(names(add)==L"My ZCode|Docs|Cursor|Antigravity|" && restorable==2 && SameApp(add[0],mine),"parked apps lead with every field, and nothing is listed twice");
     const auto page=BuildMenu(MenuPage::Presets,saved,add,0,-1,restorable);
     Check(page[1].action==MenuAction::Restore && page[2].action==MenuAction::Preset,"a parked app is put back as it was, an agent is added");

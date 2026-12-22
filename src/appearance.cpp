@@ -4,7 +4,6 @@
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.System.Power.h>
 #include <atomic>
-#include <algorithm>
 
 namespace reel {
 namespace {

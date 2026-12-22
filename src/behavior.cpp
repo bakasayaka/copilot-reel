@@ -1,7 +1,6 @@
 #include "behavior.h"
 #include "settings.h"
 
-#include <array>
 #include <atomic>
 #include <cstdint>
 #include <filesystem>

@@ -53,7 +53,7 @@ void NamesFit() {
     const auto width=[&](const std::wstring& text,Language language,float dip,float dpi) {
         com_ptr<IDWriteTextFormat> format;
         winrt::check_hresult(factory->CreateTextFormat(TextFamilyForPx(dip*dpi/96),nullptr,static_cast<DWRITE_FONT_WEIGHT>(vi::kTextWeight),DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,dip,TextLocale(text,language),format.put()));
+            DWRITE_FONT_STRETCH_NORMAL,dip,HasKana(text)?vi::kJapaneseLocale:LocaleName(language),format.put()));
         winrt::check_hresult(format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP));
         winrt::check_hresult(format.as<IDWriteTextFormat1>()->SetFontFallback(fallback.get()));
         com_ptr<IDWriteTextLayout> layout;

@@ -3,7 +3,6 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <cmath>
-#include <cwchar>
 #include <string_view>
 
 namespace reel::editor {

@@ -21,7 +21,6 @@
 #include <windowsx.h>
 #include <wrl/client.h>
 #include <algorithm>
-#include <cmath>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -97,8 +96,6 @@ struct State {
     AppTarget draft;
     // `hidden`: never shown, focused or activated (tests/editor_tests.cpp).
     bool adding = false, dirty = false, creating = false, hidden = false;
-    // What waits on the leave confirmation: closing, or opening another app's editor.
-    struct Leave { bool open = false; int index = -1; std::optional<AppTarget> preset; } leave;
     bool updatingScroll = false;
     int scrollX = 0, scrollY = 0;
     // A blank addition (Custom app) opens on Start's list rather than the form: choosing there adds
@@ -131,7 +128,6 @@ struct State {
     ComPtr<ID2D1HwndRenderTarget> target;
     ComPtr<ID2D1DCRenderTarget> controlTarget;
     std::map<int, ComPtr<IDWriteTextFormat>> formats;
-    Language formatLanguage = Language::English;
     ComPtr<IDWriteFontFallback> fallback;
     bool fallbackTried = false;
     ~State() {
@@ -154,9 +150,6 @@ struct State {
     }
 };
 State* StateOf(HWND window) { return window ? reinterpret_cast<State*>(GetWindowLongPtrW(window, GWLP_USERDATA)) : nullptr; }
-
-void BuildPage(State& state);
-void NavigateBack(State& state);
 
 // The list a blank addition opens on is the Add app sheet itself; reached from the form, it is Choose app.
 const wchar_t* PageTitle(const State& state) {
@@ -246,9 +239,6 @@ const wchar_t* InstalledFamily(State& state, std::initializer_list<const wchar_t
 // optical master of the drawn pixels, with the shared CJK fallback; formats carry the interface
 // locale (zh-CN selects mainland CJK forms, ja-JP Japanese ones). Key 0 is the command glyph font.
 IDWriteTextFormat* Format(State& state, float size, bool title = false, bool glyph = false) {
-    if (state.formatLanguage != CurrentLanguage()) {
-        state.formats.clear(); state.formatLanguage = CurrentLanguage();
-    }
     const int key = glyph ? 0 : static_cast<int>(size * 10) + (title ? 10000 : 0);
     auto& format = state.formats[key];
     if (!format && state.textFactory) {
@@ -257,7 +247,7 @@ IDWriteTextFormat* Format(State& state, float size, bool title = false, bool gly
         state.textFactory->CreateTextFormat(family, nullptr,
             title ? static_cast<DWRITE_FONT_WEIGHT>(vi::kEditorTitleWeight) : static_cast<DWRITE_FONT_WEIGHT>(vi::kEditorBodyWeight),
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, glyph ? static_cast<float>(vi::kEditorGlyphSize) : size,
-            LocaleName(state.formatLanguage), &format);
+            LocaleName(CurrentLanguage()), &format);
         if (format) {
             ComPtr<IDWriteTextFormat1> withFallback;
             if (auto* fallback = glyph ? nullptr : CjkFallback(state); fallback && SUCCEEDED(format.As(&withFallback)))
@@ -286,7 +276,7 @@ void DrawText(State& state, ID2D1RenderTarget* target, const std::wstring& text,
     if (FAILED(target->CreateSolidColorBrush(Color(color), &brush))) return;
     // A name with kana is Japanese in every interface language, so its kanji take Japanese forms.
     ComPtr<IDWriteTextLayout> layout;
-    if (HasKana(text) && state.formatLanguage != Language::Japanese &&
+    if (HasKana(text) && CurrentLanguage() != Language::Japanese &&
         SUCCEEDED(state.textFactory->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()), format,
             rect.right - rect.left, rect.bottom - rect.top, &layout)) &&
         SUCCEEDED(layout->SetLocaleName(vi::kJapaneseLocale, {0, static_cast<UINT32>(text.size())})))
@@ -918,43 +908,18 @@ void ChangePage(State& state,Page page) {
     state.page=page;
     BuildPage(state);
 }
-void ReadInstalledApps(State& state);
-// A blank addition (Custom app) starts on Start's list; a preset or an existing app on the form.
-void StartEdit(State& state,bool adding,const AppTarget* preset=nullptr) {
-    state.adding=adding; state.dirty=false;
-    state.draft=adding?AppTarget{}:state.apps.at(static_cast<size_t>(state.selected));
-    if(adding && preset)state.draft=*preset;
-    state.listFirst=adding && !preset;
-    state.query.clear();
-    ChangePage(state,state.listFirst?Page::Picker:Page::Editor);
-    if(state.listFirst)ReadInstalledApps(state);
-}
-// Carries out what waited on the leave confirmation: closing, or another app's editor.
-void Proceed(State& state) {
-    auto leave=std::move(state.leave);
-    state.leave={};
-    if(!leave.open) {DestroyWindow(state.window);return;}
-    std::wstring error;
-    auto apps=LoadTargets(error);
-    if(!EditorRequestValid(leave.index,apps.size())) {ChangePage(state,Page::Editor);return;}
-    state.apps=std::move(apps);
-    state.selected=std::max(0,leave.index);
-    StartEdit(state,leave.index==-1,leave.preset?&*leave.preset:nullptr);
-}
-// Closing, or opening another app's editor, asks first in the sheet when the draft has unsaved
-// changes; otherwise it happens at once.
-void Leave(State& state,State::Leave request) {
-    state.leave=std::move(request);
-    if(!state.dirty) {Proceed(state);return;}
+// Closing asks first in the sheet when the draft has unsaved changes; otherwise it happens at once.
+void Leave(State& state) {
+    if(!state.dirty) {DestroyWindow(state.window);return;}
     if(state.page!=Page::Confirm)state.leftPage=state.page;
     ChangePage(state,Page::Confirm);
 }
 void NavigateBack(State& state) {
     // The list a blank addition opens on is the sheet's first page: Esc closes it, as on the form.
-    if(state.page==Page::Picker && state.listFirst)Leave(state,{});
+    if(state.page==Page::Picker && state.listFirst)Leave(state);
     else if(state.page==Page::Advanced || state.page==Page::Picker)ChangePage(state,Page::Editor);
     else if(state.page==Page::Confirm)ChangePage(state,state.leftPage);
-    else Leave(state,{});
+    else Leave(state);
 }
 void CompleteEdit(State& state) {
     if(SaveDraft(state))DestroyWindow(state.window);
@@ -1117,11 +1082,8 @@ void Command(State& state,int id,int notification) {
     // From here on the sheet is the form of a new app: its Choose app… fills the form again.
     case Manual:state.listFirst=false;ChangePage(state,Page::Editor);break;
     case Pick:PickInstalled(state);break;
-    case Save:
-        if(state.page!=Page::Confirm)CompleteEdit(state);
-        else if(SaveDraft(state))Proceed(state);
-        break;
-    case DontSave:state.dirty=false;Proceed(state);break;
+    case Save:CompleteEdit(state);break;
+    case DontSave:DestroyWindow(state.window);break;
     case Stay:ChangePage(state,state.leftPage);break;
     }
 }
@@ -1191,8 +1153,7 @@ LRESULT CALLBACK OsdProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam) {
         }
         case WM_COMMAND:Command(*state,LOWORD(wParam),HIWORD(wParam));return 0;
         case WM_KEYDOWN:if(wParam==VK_ESCAPE){NavigateBack(*state);return 0;}break;
-        case WM_SETTINGCHANGE:case WM_THEMECHANGED:case kAppearanceMessage:UpdateAppearance(*state);return 0;
-        case kLanguageChangedMessage:UpdateFont(*state);BuildPage(*state);return 0;
+        case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:case kAppearanceMessage:UpdateAppearance(*state);return 0;
         case kInstalledMessage:ReceiveInstalled(*state);return 0;
         case WM_DPICHANGED: {
             if(!CurrentVisualOverride().dpi)state->dpi=HIWORD(wParam);
@@ -1212,7 +1173,7 @@ LRESULT CALLBACK OsdProc(HWND window,UINT message,WPARAM wParam,LPARAM lParam) {
         }
         case WM_CLOSE: {
             const bool hidden=state->hidden;
-            Leave(*state,{});
+            Leave(*state);
             // A close that has to ask first brings the question forward.
             if(IsWindow(window) && !hidden) {ShowWindow(window,SW_RESTORE);SetForegroundWindow(window);}
             return 0;
@@ -1250,17 +1211,8 @@ bool RegisterClasses() {
 constexpr DWORD kStyle=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_CLIPCHILDREN|WS_HSCROLL|WS_VSCROLL;
 } // namespace
 
-void ShowOsdAt(HWND owner,int editorIndex,const AppTarget* preset=nullptr) {
+void ShowTargetEditor(HWND owner,int editorIndex,const AppTarget* preset) {
     try {
-        if(gOsd&&IsWindow(gOsd)) {
-            if(auto* state=StateOf(gOsd)) {
-                state->notifyOwner=owner;
-                std::wstring error;
-                if(EditorRequestValid(editorIndex,LoadTargets(error).size()))
-                    Leave(*state,{true,editorIndex,preset?std::optional<AppTarget>(*preset):std::nullopt});
-            }
-            ShowWindow(gOsd,SW_RESTORE);SetForegroundWindow(gOsd);return;
-        }
         if(!RegisterClasses()) {
             MessageBoxW(owner,Tr(L"The editor window could not be registered.",L"无法注册编辑器窗口。",L"エディターのウィンドウを登録できませんでした。"),kAppName,MB_OK|MB_ICONERROR);
             return;
@@ -1297,11 +1249,6 @@ void ShowOsdAt(HWND owner,int editorIndex,const AppTarget* preset=nullptr) {
     } catch(...) {
         MessageBoxW(owner,Tr(L"The editor could not be opened.",L"无法打开编辑器。",L"エディターを開けませんでした。"),kAppName,MB_OK|MB_ICONERROR);
     }
-}
-void ShowTargetEditor(HWND owner,int index) { ShowOsdAt(owner,index); }
-void ShowPresetTargetEditor(HWND owner,const AppTarget& preset) { ShowOsdAt(owner,-1,&preset); }
-void RefreshOsdAppearance() {
-    if(gOsd&&IsWindow(gOsd))PostMessageW(gOsd,kAppearanceMessage,0,0);
 }
 bool OsdOpen() {return gOsd && IsWindow(gOsd);}
 bool CloseOsd() {
@@ -1341,7 +1288,7 @@ HWND CreateHiddenAddEditor(std::vector<InstalledApp> installed,std::vector<AppTa
 void ShowEditorPage(HWND editor,EditorPage page) {
     auto* state=StateOf(editor);
     if(!state)return;
-    if(page==EditorPage::Confirm) {state->dirty=true;Leave(*state,{});return;}
+    if(page==EditorPage::Confirm) {state->dirty=true;Leave(*state);return;}
     ChangePage(*state,page==EditorPage::Advanced?Page::Advanced:page==EditorPage::Picker?Page::Picker:Page::Editor);
 }
 std::vector<std::wstring> TrimmedEditorText(HWND editor) {

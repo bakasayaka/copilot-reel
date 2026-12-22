@@ -9,12 +9,11 @@ namespace reel {
 inline constexpr UINT kTargetEditorClosedMessage = WM_APP + 12;
 // Opens the focused app editor, a native task sheet on the Soft Orbit plate. -1 adds a blank
 // entry, starting on Start's All apps: choosing one adds it, and Enter manually opens the form.
-// An existing index edits that entry. Saving or closing returns control to the radial menu.
-void ShowTargetEditor(HWND owner, int index);
-// Opens a focused addition with the preset's fields. The launch target may be
-// empty until the user supplies the installed application's path or identity.
-void ShowPresetTargetEditor(HWND owner, const AppTarget& preset);
-void RefreshOsdAppearance();
+// With `preset`, -1 opens the form with its fields; its launch target may be empty until the user
+// supplies the installed application's path or identity.
+// An existing index edits that entry. Saving or closing returns control to the radial menu, which
+// does not open while the editor is open, so there is one editor at a time.
+void ShowTargetEditor(HWND owner, int index, const AppTarget* preset = nullptr);
 // Returns false when the editor has unsaved changes: it then asks in the sheet instead of closing.
 bool CloseOsd();
 // True while the editor window exists; its destruction posts kTargetEditorClosedMessage.

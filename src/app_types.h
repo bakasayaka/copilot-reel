@@ -12,7 +12,6 @@ inline constexpr UINT kCopilotMessage = WM_APP + 1;
 inline constexpr UINT kAppearanceMessage = WM_APP + 2;
 inline constexpr UINT kConfigChangedMessage = WM_APP + 3;
 inline constexpr UINT kTrayMessage = WM_APP + 4;
-inline constexpr UINT kLanguageChangedMessage = WM_APP + 6;
 // Hit testing uses the drawn geometry itself (design/vi/tokens.json), so a token edit moves both.
 inline constexpr float kCanvasDip = vi::kCanvas;
 inline constexpr float kCenterDip = kCanvasDip / 2.0f;

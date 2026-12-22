@@ -7,7 +7,6 @@
 #include <cwctype>
 #include <filesystem>
 #include <map>
-#include <new>
 #include <stdexcept>
 #include <string_view>
 #include <utility>

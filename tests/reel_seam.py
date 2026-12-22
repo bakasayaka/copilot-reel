@@ -307,11 +307,6 @@ class Diagnostics:
         return int(self['gestureSelected'])
 
     @property
-    def title(self):
-        match = re.search(r'; menu=([^;]*);', self.text)
-        return match.group(1) if match else None
-
-    @property
     def surface_draws(self):
         return int(re.search(r'surface draws=(\d+)', self.text).group(1))
 

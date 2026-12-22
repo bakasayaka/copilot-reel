@@ -21,13 +21,7 @@ if(-not (Test-Path -LiteralPath $makeappx)) {throw 'Windows SDK packaging tool n
 # Keep the ARM64 layout out of artifacts\package so it cannot replace a loose x64 registration directory.
 $stageName=if($Architecture -eq 'arm64') {'package-arm64'} else {'package'}
 $stage=Join-Path $projectRoot "artifacts\$stageName"
-# Recreate only this exact staging directory, so removed assets cannot survive
-# from an earlier package. Resolve and check the destination before deletion.
-$stage=[System.IO.Path]::GetFullPath($stage)
-$expectedStage=[System.IO.Path]::GetFullPath((Join-Path $projectRoot "artifacts\$stageName"))
-if($stage -ne $expectedStage -or (Split-Path -Parent $stage) -ne [System.IO.Path]::GetFullPath((Join-Path $projectRoot 'artifacts'))) {
-    throw 'The package staging directory is outside the expected workspace location.'
-}
+# Recreate the staging directory, so removed assets cannot survive from an earlier package.
 if(Test-Path -LiteralPath $stage) {Remove-Item -LiteralPath $stage -Recurse -Force}
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 Copy-Item -LiteralPath $binary -Destination (Join-Path $stage 'CopilotReel.exe')
