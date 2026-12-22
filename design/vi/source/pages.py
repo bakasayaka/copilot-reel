@@ -1109,11 +1109,10 @@ def p11():
 
 # 12 Motion: native stills ---------------------------------------------------------------------
 
-# Native evidence, both recorded through the test seam: the reference stills of tools/capture-seam.py, named
-# <variant>-<state>.png, and the motion strips of tools/capture-motion.py, motion-<name>.png.
-STILLS_VERSION, MOTION_VERSION = '0.3.14', '0.3.14'
-STILLS_DIR = ROOT / 'output' / 'runtime' / f'v{STILLS_VERSION}'
-MOTION_DIR = ROOT / 'output' / 'runtime' / f'v{MOTION_VERSION}'
+# Native evidence, both recorded from a test instance of this build: stills named <variant>-<state>.png and the
+# motion strips of tools/capture-motion.py, motion-<name>.png.
+STILLS_VERSION = MOTION_VERSION = '0.3.14'
+STILLS_DIR = MOTION_DIR = ROOT / 'design' / 'vi' / 'evidence' / STILLS_VERSION
 
 
 @lru_cache(None)
@@ -1165,7 +1164,7 @@ def p12():
         y += row_h
         i += len(pair)
     w = tag(s, ML, y + 8, 'native')
-    caption(s, ML + w + 8, y + 8, f'output/runtime/v{MOTION_VERSION}/motion-open-select.png, motion-drill.png, motion-commit.png '
+    caption(s, ML + w + 8, y + 8, f'design/vi/evidence/{MOTION_VERSION}/motion-open-select.png, motion-drill.png, motion-commit.png '
             '(frame strips from tools/capture-motion.py).', INK2, size=11.5)
     caption(s, ML + w + 8, y + 25, 'The seam drives a separate test instance: no real pointer, input or focus. Identical '
             'consecutive frames are dropped, so each strip shows change.', INK2, size=11.5)
@@ -1408,10 +1407,8 @@ def p15():
     yy = y2 + 26
     for line in pending:
         yy = para(s, x4, yy, '–  ' + line, w3, 12, 17) + 8
-    caption(s, ML, y2 + 30 + zs + 40, f'Evidence folder: output/runtime/v{STILLS_VERSION}, the reference set of tools/capture-seam.py '
-            f'({len([png for png in folder.glob("*.png") if not png.name.startswith("motion-")])} stills).', INK3, size=11)
-    caption(s, ML, y2 + 30 + zs + 55, f'Motion strips: output/runtime/v{MOTION_VERSION} (tools/capture-motion.py). '
-            'Validation log: docs/validation.md.', INK3, size=11)
+    caption(s, ML, y2 + 30 + zs + 40, f'Stills and motion strips: design/vi/evidence/{STILLS_VERSION}.', INK3, size=11)
+    caption(s, ML, y2 + 30 + zs + 55, 'What is checked, and what is open: docs/testing.md.', INK3, size=11)
     return p
 
 
